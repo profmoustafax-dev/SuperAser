@@ -174,7 +174,7 @@ export default function App() {
                 <strong className="text-[#F5B700]">1) الشرح والصوت:</strong> اسمع الشرح أو بص على السبورة في دقيقتين.
               </div>
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
-                <strong className="text-[#38BDF8]">2) سؤالين تدريب:</strong> مع زرار تلميح وشرح فوري ليه صح أو غلط.
+                <strong className="text-[#38BDF8]">2) 5 أسئلة تدريب متنوعة (5 أفكار امتحان):</strong> مع زرار تلميح وشرح فوري ليه صح أو غلط.
               </div>
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
                 <strong className="text-[#22C55E]">3) امتحان سريع (5 أسئلة):</strong> زي الامتحان بالظبط والنتيجة بعد ما تخلص الخمسة.
@@ -256,7 +256,7 @@ export default function App() {
               </p>
               <p>
                 <strong className="text-[#38BDF8]">2) امشي بالترتيب مع Next Page:</strong> اسمع الشرح
-                ← حل سؤالين تدريب بالتلميحات ← حل 5 أسئلة زي الامتحان وشوف نتيجتهم في الآخر.
+                ← حل 5 أسئلة تدريب متنوعة (5 أفكار امتحان) بالتلميحات ← حل 5 أسئلة زي الامتحان وشوف نتيجتهم في الآخر.
               </p>
               <p>
                 <strong className="text-[#22C55E]">3) اضغط Finish & Return:</strong> هيرجعك هنا
@@ -386,7 +386,7 @@ export default function App() {
                       <span className="w-5 h-5 rounded-full bg-sky-500/20 text-[#38BDF8] text-[11px] font-bold flex items-center justify-center shrink-0">
                         2
                       </span>
-                      <span>حل سؤالين تدريب (بزرار تلميح + شرح الصح والغلط)</span>
+                      <span>حل 5 أسئلة تدريب متنوعة (5 أفكار امتحان + تلميح + شرح الصح والغلط)</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-[#22C55E] text-[11px] font-bold flex items-center justify-center shrink-0">
