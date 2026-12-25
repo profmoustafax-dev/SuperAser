@@ -8,6 +8,7 @@ import {
   Copy,
   Crosshair,
   ExternalLink,
+  FileCheck2,
   HelpCircle,
   Lock,
   RefreshCw,
@@ -16,10 +17,17 @@ import {
   Shield,
   ShieldAlert,
   Sparkles,
+  Target,
   Trash2,
   X,
 } from 'lucide-react';
 import { buildDropUrl, type DropEvent, type SubjectId } from './aser/contract';
+import {
+  DISCOVERY_QUESTIONS,
+  DISCOVERY_ROUNDS,
+  TDV_DOCUMENTS,
+  analyzeAserProfile,
+} from './aser/discoveryEngine';
 import { LESSON_TITLES } from './aser/lessonTitles';
 import {
   EXAM_DATE,
@@ -33,21 +41,25 @@ import {
 } from './aser/triage';
 import {
   ASER_REQUEST_CHIPS,
-  DAY4_SCENARIOS,
   ISTANBUL_INTEL_CARDS,
   buildFatherBrief,
+  buildFullCycleAnalysisReport,
   buildSanitizedSnapshot,
+  getTodaysDocPrompt,
   getWeeklySafeZone,
   ingestOutbox,
   loadHubState,
+  readQuestionCoverage,
   saveHubState,
+  sendReportToBackend,
   wipeTier2Vault,
   type AserRequestId,
   type HubState,
+  type MissionFeedbackRating,
   type TurkeyBranch,
 } from './aser/hubStore';
 
-type Tab = 'today' | 'subjects' | 'prefs' | 'dad';
+type Tab = 'today' | 'subjects' | 'discover' | 'dad';
 
 const POST_EXAM_UNLOCK_DAY = '2027-01-22';
 
@@ -55,27 +67,120 @@ function getLessonTitle(subject: SubjectId, id: string): string {
   return LESSON_TITLES[`${subject}:${id}`] ?? `${SUBJECT_META[subject].nameAr}`;
 }
 
+const CONTEXT_HELP: Record<
+  Tab,
+  { titleEn: string; bullets: Array<{ label: string; color: string; text: string }> }
+> = {
+  today: {
+    titleEn: 'How to Use · Today',
+    bullets: [
+      {
+        label: '1) Start Mission:',
+        color: 'text-[#F5B700]',
+        text: 'افتح مهمة النهارده في 4 صفحات بالترتيب: الشرح ← 5 أسئلة تدريب بالتلميحات ← 5 أسئلة زي الامتحان ← Finish & Return.',
+      },
+      {
+        label: '2) كارت أوراق المنحة:',
+        color: 'text-[#38BDF8]',
+        text: 'كل يوم بيظهرلك مستند واحد من أوراق منحة تركيا — اضغط Ready ✓ أول ما يجهز، أو Not Yet عشان يفكرك بواحد تاني.',
+      },
+      {
+        label: '3) تقييم الـ 5 ثواني:',
+        color: 'text-[#22C55E]',
+        text: 'بعد ما ترجع من أي درس، اضغط زرار واحد (Just Right / Too Heavy) عشان التطبيق يضبطلك صعوبة الجلسات الجاية.',
+      },
+    ],
+  },
+  subjects: {
+    titleEn: 'How to Use · Subjects',
+    bullets: [
+      {
+        label: '1) عداد النماذج الاسترشادية:',
+        color: 'text-[#F5B700]',
+        text: 'تحت كل مادة هتلاقي 4 أرقام حقيقية: Total (إجمالي أسئلة النماذج) · Seen (اتسألت كام سؤال) · Correct (جاوبت كام صح) · Unseen Left (باقي كام سؤال لسه ما شفتوش).',
+      },
+      {
+        label: '2) Start Lesson →:',
+        color: 'text-[#38BDF8]',
+        text: 'يفتحلك فوراً الدرس اللي عليه الدور في المادة دي بالترتيب الذكي.',
+      },
+      {
+        label: '3) الهدف قبل الامتحان:',
+        color: 'text-[#22C55E]',
+        text: 'نوصّل Unseen Left لصفر في المواد الأساسية عشان ما يدخلش الامتحان غير وهو شايف كل أفكار النماذج.',
+      },
+    ],
+  },
+  discover: {
+    titleEn: 'How to Use · Discover',
+    bullets: [
+      {
+        label: '1) 4 جولات سريعة (دقيقتين):',
+        color: 'text-[#F5B700]',
+        text: 'جاوب على جولات الاستكشاف بصراحة عشان التطبيق يكتشف ميولك، قيمك، هدفك، وأكبر عائق بيخليك تأجل المذاكرة.',
+      },
+      {
+        label: '2) خطة تكيفية على مقاسك:',
+        color: 'text-[#38BDF8]',
+        text: 'بمجرد ما تضغط Save Round، التطبيق بيحلل إجاباتك ويربط هدفك وميولك بمنحة تركيا والمذاكرة اليومية تلقائياً.',
+      },
+      {
+        label: '3) قرارك بالكامل:',
+        color: 'text-[#22C55E]',
+        text: 'تقدر تعدل أي جولة في أي وقت، ولو اخترت Hide Turkey Cards في الجولة ٤ بتختفي كروت تركيا فوراً.',
+      },
+    ],
+  },
+  dad: {
+    titleEn: 'How to Use · Dad Brief',
+    bullets: [
+      {
+        label: '1) أنت بتشوف الملخص الأول:',
+        color: 'text-[#F5B700]',
+        text: 'اختر طلبك من بابا الليلة، وبعدين اضغط Send via Telegram أو Send via WhatsApp عشان يوصله ملخص 5 سطور بس.',
+      },
+      {
+        label: '2) متابعة أوراق المنحة (8 مستندات):',
+        color: 'text-[#38BDF8]',
+        text: 'يظهرلك هنا كارت الوثيقة اليومية وكمان قائمة View All 8 Docs عشان تعلم على كل ورقة بتجهزها.',
+      },
+      {
+        label: '3) تقرير الدورة التكيفية:',
+        color: 'text-[#22C55E]',
+        text: 'زرار Send Analysis via Telegram أو Copy Full Analysis بيبعت تقرير الميول وتغطية الأسئلة عشان نطور الخطة في الدورة الجاية.',
+      },
+    ],
+  },
+};
+
 export default function App() {
   const [state, setState] = useState<HubState>(() => {
     const initial = loadHubState();
     return ingestOutbox(initial).next;
   });
+  const [coverage, setCoverage] = useState(() => readQuestionCoverage());
   const [recentDrop, setRecentDrop] = useState<DropEvent | null>(null);
+  const [recentFeedbackSaved, setRecentFeedbackSaved] = useState(false);
   const [tab, setTab] = useState<Tab>('today');
+  const [activeRound, setActiveRound] = useState<1 | 2 | 3 | 4>(1);
   const [swapped, setSwapped] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [allDocsOpen, setAllDocsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
+  const [sendingKind, setSendingKind] = useState<'daily_brief' | 'cycle_analysis' | null>(null);
 
   const today = todayCairo();
 
   useEffect(() => {
     const sync = () => {
+      setCoverage(readQuestionCoverage());
       setState((prev) => {
         const { next, newlyIngested } = ingestOutbox(prev);
         if (newlyIngested.length > 0) {
           setRecentDrop(newlyIngested[newlyIngested.length - 1]);
+          setRecentFeedbackSaved(false);
           setTab('today');
         }
         return next;
@@ -100,7 +205,7 @@ export default function App() {
 
   const flash = (msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 2600);
+    window.setTimeout(() => setToast(null), 3200);
   };
 
   const items = useMemo(() => buildAllItems(state.lastDayByItem), [state.lastDayByItem, state.events]);
@@ -119,20 +224,57 @@ export default function App() {
   const activeDrop = swapped && altDrop ? altDrop : primaryDrop;
 
   const safeZone = useMemo(() => getWeeklySafeZone(state.activeDays, today), [state.activeDays, today]);
-  const brief = useMemo(() => buildFatherBrief(state, today), [state, today]);
+  const analysis = useMemo(
+    () => analyzeAserProfile(state.tier2.discovery, state.blocksBySubject),
+    [state.tier2.discovery, state.blocksBySubject],
+  );
+  const brief = useMemo(() => buildFatherBrief(state, today, coverage), [state, today, coverage]);
+  const fullAnalysisText = useMemo(
+    () => buildFullCycleAnalysisReport(state, analysis, coverage, today),
+    [state, analysis, coverage, today],
+  );
+  const docPrompt = useMemo(
+    () => getTodaysDocPrompt(state.docsState, today),
+    [state.docsState, today],
+  );
 
-  const daysSinceStart = Math.max(0, daysBetween(state.firstLaunchDay, today));
+  const totalCoverageStats = useMemo(() => {
+    const vals = Object.values(coverage);
+    return {
+      total: vals.reduce((a, b) => a + b.total, 0),
+      seen: vals.reduce((a, b) => a + b.seen, 0),
+      correct: vals.reduce((a, b) => a + b.correct, 0),
+      unseenLeft: vals.reduce((a, b) => a + b.unseenLeft, 0),
+    };
+  }, [coverage]);
+
   const isPostExam = today >= POST_EXAM_UNLOCK_DAY;
   const closestExamDays = Math.max(
     0,
     Math.min(...Object.values(EXAM_DATE).map((d) => Math.max(0, daysBetween(today, d)))),
   );
 
+  // Order Istanbul Intel cards based on Aser's top discovered inclination!
   const nextIstanbulCard = useMemo(() => {
     if (state.tier2.turkeyBranch === 'C_muted') return null;
     const skipped = new Set(state.tier2.intelSkippedIds);
-    return ISTANBUL_INTEL_CARDS.find((c) => !skipped.has(c.id)) ?? null;
-  }, [state.tier2.turkeyBranch, state.tier2.intelSkippedIds]);
+    const preferredOrder = analysis.recommendedIntelOrder;
+    const prioritized = [
+      ...preferredOrder
+        .map((id) => ISTANBUL_INTEL_CARDS.find((c) => c.id === id))
+        .filter((c): c is (typeof ISTANBUL_INTEL_CARDS)[number] => Boolean(c)),
+      ...ISTANBUL_INTEL_CARDS.filter((c) => !preferredOrder.includes(c.id)),
+    ];
+    return prioritized.find((c) => !skipped.has(c.id)) ?? null;
+  }, [state.tier2.turkeyBranch, state.tier2.intelSkippedIds, analysis.recommendedIntelOrder]);
+
+  const nextIncompleteRound = useMemo<1 | 2 | 3 | 4>(() => {
+    const done = new Set(state.tier2.discovery.completedRounds);
+    for (const r of [1, 2, 3, 4] as const) {
+      if (!done.has(r)) return r;
+    }
+    return 1;
+  }, [state.tier2.discovery.completedRounds]);
 
   const launchMission = (subject: SubjectId, archetypeId: string, blockMin = 12) => {
     const dropId = `${subject.slice(0, 2)}_${Date.now().toString(36)}`;
@@ -141,12 +283,245 @@ export default function App() {
       archetypeId,
       blockMin,
       bridge: state.ui.arabicBridgeDefault ? 'ar' : 'off',
-      tone: state.ui.tone,
+      tone: analysis.preferredStyle,
     });
     window.location.assign(url);
   };
 
-  // ==================== CLEAN WELCOME SCREEN (NO JARGON, ENGLISH BUTTONS) ====================
+  const markDocReady = (docId: string) => {
+    updateState((s) => ({
+      ...s,
+      docsState: {
+        ...s.docsState,
+        readyIds: Array.from(new Set([...s.docsState.readyIds, docId])),
+      },
+    }));
+    flash('Document marked Ready ✓');
+  };
+
+  const toggleDocReady = (docId: string) => {
+    updateState((s) => {
+      const exists = s.docsState.readyIds.includes(docId);
+      const nextReady = exists
+        ? s.docsState.readyIds.filter((id) => id !== docId)
+        : [...s.docsState.readyIds, docId];
+      return {
+        ...s,
+        docsState: { ...s.docsState, readyIds: nextReady },
+      };
+    });
+  };
+
+  const deferDocToday = (docId: string) => {
+    updateState((s) => ({
+      ...s,
+      docsState: {
+        ...s.docsState,
+        deferredToday: {
+          ...s.docsState.deferredToday,
+          [today]: Array.from(new Set([...(s.docsState.deferredToday[today] ?? []), docId])),
+        },
+      },
+    }));
+    flash('Noted — showing next document');
+  };
+
+  const recordMissionFeedback = (rating: MissionFeedbackRating) => {
+    if (!recentDrop) return;
+    updateState((s) => ({
+      ...s,
+      ui: {
+        ...s.ui,
+        tone: rating === 'confusing' || rating === 'too_heavy' ? 'calm' : s.ui.tone,
+      },
+      feedbackHistory: [
+        ...s.feedbackHistory,
+        {
+          day: today,
+          subjectId: recentDrop.subjectId,
+          archetypeId: recentDrop.archetypeId,
+          rating,
+        },
+      ].slice(-60),
+    }));
+    setRecentFeedbackSaved(true);
+    flash('Feedback saved · Plan updated');
+  };
+
+  const toggleDiscoveryOption = (questionId: string, optionId: string, multiSelect?: number) => {
+    updateState((s) => {
+      const prev = s.tier2.discovery.answers[questionId] ?? [];
+      let nextArr: string[];
+      if (multiSelect && multiSelect > 1) {
+        if (prev.includes(optionId)) {
+          nextArr = prev.filter((id) => id !== optionId);
+        } else if (prev.length >= multiSelect) {
+          nextArr = [...prev.slice(1), optionId];
+        } else {
+          nextArr = [...prev, optionId];
+        }
+      } else {
+        nextArr = [optionId];
+      }
+      return {
+        ...s,
+        tier2: {
+          ...s.tier2,
+          discovery: {
+            ...s.tier2.discovery,
+            answers: { ...s.tier2.discovery.answers, [questionId]: nextArr },
+          },
+        },
+      };
+    });
+  };
+
+  const saveDiscoveryRound = (round: 1 | 2 | 3 | 4) => {
+    const rQuestions = DISCOVERY_QUESTIONS.filter((q) => q.round === round);
+    const ans = state.tier2.discovery.answers;
+    const allAnswered = rQuestions.every((q) => {
+      if (q.allowCustomText && state.tier2.discovery.customGoalText?.trim()) return true;
+      return (ans[q.id]?.length ?? 0) > 0;
+    });
+    if (!allAnswered) {
+      flash('Answer all questions in this round first');
+      return;
+    }
+
+    updateState((s) => {
+      const nextCompleted = Array.from(new Set([...s.tier2.discovery.completedRounds, round])).sort();
+      let nextTurkey = s.tier2.turkeyBranch;
+      if (round === 4) {
+        const stance = (s.tier2.discovery.answers.r4_stance ?? [])[0] as TurkeyBranch | undefined;
+        if (stance === 'A_curious' || stance === 'B_ambivalent' || stance === 'C_muted') {
+          nextTurkey = stance;
+        }
+      }
+      let nextTone = s.ui.tone;
+      if (round === 2) {
+        const style = (s.tier2.discovery.answers.r2_style ?? [])[0];
+        nextTone = style === 'step_by_step' ? 'calm' : 'direct';
+      }
+      return {
+        ...s,
+        ui: { ...s.ui, tone: nextTone },
+        tier2: {
+          ...s.tier2,
+          turkeyBranch: nextTurkey,
+          discovery: { ...s.tier2.discovery, completedRounds: nextCompleted },
+        },
+      };
+    });
+
+    if (round < 4) {
+      setActiveRound((round + 1) as 1 | 2 | 3 | 4);
+      flash(`Round ${round} saved! Next: Round ${round + 1}`);
+    } else {
+      flash('All 4 Discovery Rounds saved! Adaptive plan live');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleTelegramSend = async (kind: 'daily_brief' | 'cycle_analysis', text: string) => {
+    setSendingKind(kind);
+    const res = await sendReportToBackend(kind, text, {
+      day: today,
+      docsReady: state.docsState.readyIds.length,
+      discoveryRounds: state.tier2.discovery.completedRounds.length,
+    });
+    setSendingKind(null);
+    if (res.ok) {
+      updateState((s) => ({
+        ...s,
+        briefSentDays: Array.from(new Set([...s.briefSentDays, today])),
+      }));
+      flash(kind === 'daily_brief' ? 'Sent to Dad via Telegram ✓' : 'Cycle Analysis sent via Telegram ✓');
+    } else if (res.reason === 'TELEGRAM_NOT_CONFIGURED') {
+      flash('Telegram Bot not linked on Vercel yet — use WhatsApp or Copy');
+    } else {
+      flash('Could not reach server — use WhatsApp or Copy');
+    }
+  };
+
+  // Reusable Rotating Daily Scholarship Document Check Card (appears on BOTH Today and Dad Brief)
+  const renderDailyDocCard = () => {
+    if (state.tier2.turkeyBranch === 'C_muted') return null;
+
+    if (docPrompt.allDone) {
+      return (
+        <section
+          className="rounded-2xl bg-[#131A22] border border-emerald-500/40 p-4 flex items-center justify-between gap-2"
+          dir="rtl"
+        >
+          <div className="flex items-center gap-2 text-emerald-300">
+            <FileCheck2 className="w-5 h-5 shrink-0" />
+            <div>
+              <div className="text-xs font-bold">كل أوراق منحة تركيا جاهزة (8/8 ✓)</div>
+              <div className="text-[11px] text-slate-400">ملف التقديم مكتمل وجاهز لفتح البوابة.</div>
+            </div>
+          </div>
+          <span className="text-xs font-bold text-emerald-400 font-mono-tabular shrink-0">8/8</span>
+        </section>
+      );
+    }
+
+    if (docPrompt.deferredAllToday || !docPrompt.doc) {
+      return (
+        <section
+          className="rounded-2xl bg-[#131A22]/85 border border-[#24303F] p-3.5 flex items-center justify-between gap-2"
+          dir="rtl"
+        >
+          <div className="flex items-center gap-2 text-slate-300 text-xs">
+            <FileCheck2 className="w-4 h-4 text-sky-400 shrink-0" />
+            <span>
+              أوراق المنحة الجاهزة: <strong className="text-sky-300">{docPrompt.readyCount} من 8</strong> ·
+              هنسألك على الوثيقة الجاية بكرة.
+            </span>
+          </div>
+        </section>
+      );
+    }
+
+    const doc = docPrompt.doc;
+    return (
+      <section className="rounded-2xl bg-[#131A22] border border-sky-500/35 p-4 space-y-3" dir="rtl">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-sky-300">
+            <FileCheck2 className="w-4 h-4 shrink-0" />
+            <span className="text-xs font-bold">سؤال اليوم · مستندات المنحة التركية</span>
+          </div>
+          <span className="font-mono-tabular text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#0B0F14] border border-[#24303F] text-sky-300">
+            {docPrompt.readyCount}/{docPrompt.totalCount} Ready
+          </span>
+        </div>
+
+        <div className="space-y-1">
+          <p className="text-xs text-slate-400">هل المستند ده جهز خلاص؟</p>
+          <h3 className="text-sm font-bold text-white leading-snug">{doc.titleAr}</h3>
+          <p className="text-[11px] text-slate-400 leading-relaxed">{doc.detailAr}</p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2" dir="ltr">
+          <button
+            type="button"
+            onClick={() => markDocReady(doc.id)}
+            className="min-h-[42px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0B0F14] font-extrabold text-xs"
+          >
+            Ready ✓
+          </button>
+          <button
+            type="button"
+            onClick={() => deferDocToday(doc.id)}
+            className="min-h-[42px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-bold text-xs"
+          >
+            Not Yet
+          </button>
+        </div>
+      </section>
+    );
+  };
+
+  // ==================== CLEAN WELCOME SCREEN ====================
   if (!state.onboarded) {
     return (
       <div className="min-h-screen bg-[#0B0F14] text-slate-100 tactical-grid px-4 py-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
@@ -159,25 +534,28 @@ export default function App() {
               </span>
             </div>
             <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#131A22] border border-[#24303F] text-emerald-400">
-              100% Private
+              Adaptive Hub
             </span>
           </div>
 
           <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-3" dir="rtl">
-            <h1 className="text-xl font-bold text-white">أهلاً يا آسر — اختصار سريع للامتحانات</h1>
+            <h1 className="text-xl font-bold text-white">أهلاً يا آسر — خطتك على مقاسك</h1>
             <p className="text-sm text-slate-300 leading-relaxed">
-              بدل ما تحتار بين 5 تطبيقات، التطبيق ده بيفتحلك <strong className="text-[#F5B700]">مهمة واحدة بس</strong>{' '}
-              في 4 صفحات بسيطة بالترتيب:
+              التطبيق ده بيساعدك تكتشف <strong className="text-[#F5B700]">ميولك وهدفك الحقيقي</strong>،
+              ويختصرلك الـ 5 مواد في مهمة واحدة واضحة بـ 4 صفحات متتالية:
             </p>
             <div className="grid grid-cols-1 gap-2 pt-1 text-xs text-slate-200">
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
-                <strong className="text-[#F5B700]">1) الشرح والصوت:</strong> اسمع الشرح أو بص على السبورة في دقيقتين.
+                <strong className="text-[#F5B700]">1) Discover (دقيقتين):</strong> 4 جولات سريعة تكشف
+                ميولك وأهدافك عشان نبني خطة تناسبك إنت.
               </div>
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
-                <strong className="text-[#38BDF8]">2) 5 أسئلة تدريب متنوعة (5 أفكار امتحان):</strong> مع زرار تلميح وشرح فوري ليه صح أو غلط.
+                <strong className="text-[#38BDF8]">2) مهمة اليوم (4 صفحات):</strong> الشرح والصوت ← 5
+                أسئلة تدريب متنوعة بالتلميحات ← 5 أسئلة زي النماذج الاسترشادية ← Finish &amp; Return.
               </div>
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
-                <strong className="text-[#22C55E]">3) امتحان سريع (5 أسئلة):</strong> زي الامتحان بالظبط والنتيجة بعد ما تخلص الخمسة.
+                <strong className="text-[#22C55E]">3) عداد النماذج + أوراق المنحة:</strong> تعرف بالظبط
+                باقي كام سؤال في كل مادة وتجهّز أوراق المنحة ورقة بورقة.
               </div>
             </div>
           </section>
@@ -185,30 +563,44 @@ export default function App() {
           <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2.5" dir="rtl">
             <div className="flex items-center gap-2 text-[#38BDF8]">
               <Lock className="w-4 h-4 shrink-0" />
-              <h2 className="text-sm font-bold">كل حاجة محفوظة على موبايلك بس</h2>
+              <h2 className="text-sm font-bold">الخصوصية والشفافية 100%</h2>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              إجاباتك ودرجاتك خاصة بيك لوحدك. وفي آخر اليوم لو حبيت تبعت لبابا ملخص سريع من 5 سطور،
-              أنت اللي بتشوفه وتضغط إرسال بنفسك.
+              كل حاجة بتتحفظ على موبايلك، ومفيش أي رسالة بتتبعت لبابا غير لما تشوفها وتضغط إرسال بنفسك.
             </p>
           </section>
 
           <button
             type="button"
-            onClick={() => updateState((s) => ({ ...s, onboarded: true }))}
+            onClick={() => {
+              updateState((s) => ({ ...s, onboarded: true }));
+              setTab('discover');
+              setActiveRound(1);
+            }}
             className="w-full min-h-[54px] rounded-xl bg-[#F5B700] hover:bg-amber-400 text-[#0B0F14] font-extrabold text-base shadow-lg shadow-amber-500/15 active:scale-[0.99] transition"
           >
-            Start Now →
+            Start Discovery →
+          </button>
+          <button
+            type="button"
+            onClick={() => updateState((s) => ({ ...s, onboarded: true }))}
+            className="w-full min-h-[44px] rounded-xl bg-[#131A22] border border-[#24303F] text-slate-300 font-semibold text-xs"
+          >
+            Go to Today&apos;s Mission
           </button>
         </div>
       </div>
     );
   }
 
-  // ==================== MAIN 4-TAB HUB (ALL ENGLISH BUTTONS, ZERO DEV JARGON) ====================
+  const activeHelp = CONTEXT_HELP[tab];
+  const roundQuestions = DISCOVERY_QUESTIONS.filter((q) => q.round === activeRound);
+  const roundMeta = DISCOVERY_ROUNDS.find((r) => r.round === activeRound)!;
+
+  // ==================== MAIN 4-TAB ADAPTIVE HUB ====================
   return (
     <div className="min-h-screen bg-[#0B0F14] text-slate-100 tactical-grid flex flex-col">
-      {/* Clean Top Bar */}
+      {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-[#0B0F14]/95 backdrop-blur border-b border-[#24303F] px-4 py-3">
         <div className="max-w-[430px] mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -234,12 +626,12 @@ export default function App() {
         </div>
       </header>
 
-      {/* How to Use? Modal */}
+      {/* Context-Aware How to Use? Modal (Changes strictly per active tab!) */}
       {helpOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-[400px] rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-white">How to Use Super Aser</h2>
+              <h2 className="text-base font-bold text-white">{activeHelp.titleEn}</h2>
               <button
                 type="button"
                 onClick={() => setHelpOpen(false)}
@@ -250,18 +642,11 @@ export default function App() {
               </button>
             </div>
             <div className="space-y-2.5 text-xs text-slate-200 leading-relaxed" dir="rtl">
-              <p>
-                <strong className="text-[#F5B700]">1) اضغط Start Mission:</strong> هيفتحلك أهم درس
-                عليك النهارده في 4 صفحات بسيطة ورا بعض.
-              </p>
-              <p>
-                <strong className="text-[#38BDF8]">2) امشي بالترتيب مع Next Page:</strong> اسمع الشرح
-                ← حل 5 أسئلة تدريب متنوعة (5 أفكار امتحان) بالتلميحات ← حل 5 أسئلة زي الامتحان وشوف نتيجتهم في الآخر.
-              </p>
-              <p>
-                <strong className="text-[#22C55E]">3) اضغط Finish & Return:</strong> هيرجعك هنا
-                ويسجل الدرس اللي خلصته، ومش محتاج تفتح أي حاجة تانية!
-              </p>
+              {activeHelp.bullets.map((b) => (
+                <p key={b.label}>
+                  <strong className={b.color}>{b.label}</strong> {b.text}
+                </p>
+              ))}
             </div>
             <button
               type="button"
@@ -276,24 +661,64 @@ export default function App() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-[#131A22] border border-[#22C55E] text-emerald-300 text-xs font-semibold px-4 py-2 rounded-full shadow-xl">
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-[#131A22] border border-[#22C55E] text-emerald-300 text-xs font-semibold px-4 py-2 rounded-full shadow-xl whitespace-nowrap">
           {toast}
         </div>
       )}
 
-      <main className="flex-1 px-4 pt-4 pb-[calc(90px+env(safe-area-inset-bottom))]">
+      <main className="flex-1 px-4 pt-4 pb-[calc(92px+env(safe-area-inset-bottom))]">
         <div className="max-w-[430px] mx-auto space-y-4">
           {/* ==================== TAB 1: TODAY ==================== */}
           {tab === 'today' && (
             <>
-              {/* Weekly Progress Strip (human words, zero streaks) */}
+              {/* Personalized Adaptive Goal & Discovery Banner */}
+              <section
+                className="rounded-2xl bg-[#131A22] border border-[#F5B700]/35 p-4 space-y-2.5"
+                dir="rtl"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[#F5B700]">
+                    <Target className="w-4 h-4 shrink-0" />
+                    <span className="text-xs font-bold">
+                      {analysis.isComplete
+                        ? 'خطتك الشخصية النشطة'
+                        : `اكتشف ميولك وهدفك (${analysis.completedRoundsCount}/4 جولات)`}
+                    </span>
+                  </div>
+                  {!analysis.isComplete && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveRound(nextIncompleteRound);
+                        setTab('discover');
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#F5B700] text-[#0B0F14] text-xs font-extrabold whitespace-nowrap"
+                    >
+                      Start Round {nextIncompleteRound} →
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs font-bold text-white leading-relaxed">
+                  {analysis.personalizedGoalBannerAr}
+                </p>
+                {analysis.completedRoundsCount > 0 && (
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    {analysis.recommendedStudyPitchAr}
+                  </p>
+                )}
+              </section>
+
+              {/* Weekly Progress Strip */}
               <div
                 className="rounded-xl bg-[#131A22] border border-[#24303F] px-3.5 py-2.5 flex items-center justify-between"
                 dir="rtl"
               >
                 <span className="text-xs text-slate-300">
                   أيام المذاكرة هذا الأسبوع:{' '}
-                  <strong className="text-[#22C55E]">{safeZone.activeCount} من 5</strong> (معاك يومين راحة)
+                  <strong className="text-[#22C55E]">{safeZone.activeCount} من 5</strong> · النماذج:{' '}
+                  <strong className="text-sky-300">
+                    {totalCoverageStats.seen}/{totalCoverageStats.total}
+                  </strong>
                 </span>
                 <div className="flex items-center gap-1" dir="ltr">
                   {safeZone.last7.map((d) => (
@@ -311,10 +736,10 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Victory Banner when returning from a completed mission */}
+              {/* Victory Banner + 5-Second Post-Mission Reaction Feedback */}
               {recentDrop && (
                 <section
-                  className="rounded-2xl bg-[#131A22] border border-[#22C55E]/70 p-4 space-y-2"
+                  className="rounded-2xl bg-[#131A22] border border-[#22C55E]/70 p-4 space-y-3"
                   dir="rtl"
                 >
                   <div className="flex items-center justify-between">
@@ -337,13 +762,41 @@ export default function App() {
                   <p className="text-xs text-slate-200 leading-relaxed">
                     الدرس: <strong>{getLessonTitle(recentDrop.subjectId, recentDrop.archetypeId)}</strong>
                   </p>
-                  <p className="text-xs text-sky-300">
-                    تقدر ترتاح دلوقتي وتكمل بكرة، أو تبعت الملخص لبابا من تبويب Dad Brief.
-                  </p>
+
+                  {!recentFeedbackSaved ? (
+                    <div className="space-y-2 border-t border-[#24303F] pt-2.5">
+                      <div className="text-xs font-bold text-amber-300">
+                        تقييم 5 ثواني: إيه رأيك في جلسة النهارده عشان نضبط الجاية؟
+                      </div>
+                      <div className="grid grid-cols-2 gap-2" dir="ltr">
+                        {(
+                          [
+                            ['just_right', 'Just Right'],
+                            ['too_heavy', 'Too Heavy'],
+                            ['too_easy', 'Too Easy'],
+                            ['confusing', 'Confusing'],
+                          ] as Array<[MissionFeedbackRating, string]>
+                        ).map(([rating, label]) => (
+                          <button
+                            key={rating}
+                            type="button"
+                            onClick={() => recordMissionFeedback(rating)}
+                            className="min-h-[40px] rounded-xl bg-[#0B0F14] border border-[#24303F] hover:border-[#F5B700] text-slate-200 text-xs font-bold"
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-emerald-300">
+                      تم حفظ تقييمك وتحديث الخطة التكيفية ✓
+                    </p>
+                  )}
                 </section>
               )}
 
-              {/* Single Clean Today's Mission Card */}
+              {/* Today's Mission Card */}
               {activeDrop ? (
                 <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-4">
                   <div className="flex items-center justify-between">
@@ -371,8 +824,11 @@ export default function App() {
                     </h1>
                   </div>
 
-                  {/* Crystal-Clear 4-Page Flow Preview */}
-                  <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 space-y-1.5 text-xs text-slate-300" dir="rtl">
+                  {/* 4-Page Flow Preview */}
+                  <div
+                    className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 space-y-1.5 text-xs text-slate-300"
+                    dir="rtl"
+                  >
                     <div className="text-[11px] font-bold text-slate-400">
                       لما تضغط Start Mission هتمشي في 4 صفحات بالترتيب:
                     </div>
@@ -392,11 +848,10 @@ export default function App() {
                       <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-[#22C55E] text-[11px] font-bold flex items-center justify-center shrink-0">
                         3
                       </span>
-                      <span>حل 5 أسئلة زي الامتحان (والنتيجة في الآخر)</span>
+                      <span>حل 5 أسئلة زي الامتحان الرسمي (والنتيجة في الآخر)</span>
                     </div>
                   </div>
 
-                  {/* Primary English Button */}
                   <button
                     type="button"
                     onClick={() => launchMission(activeDrop.subject, activeDrop.id, 12)}
@@ -414,7 +869,8 @@ export default function App() {
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-slate-400" />
                       <span>
-                        Change Subject → {SUBJECT_META[swapped ? primaryDrop!.subject : altDrop.subject].nameEn}
+                        Change Subject →{' '}
+                        {SUBJECT_META[swapped ? primaryDrop!.subject : altDrop.subject].nameEn}
                       </span>
                     </button>
                   )}
@@ -432,7 +888,10 @@ export default function App() {
                 </section>
               )}
 
-              {/* Optional 10% Istanbul Curiosity Card (Skippable in 1 tap) */}
+              {/* Rotating Daily Scholarship Document Check Card (Also mirrored in Dad Brief) */}
+              {renderDailyDocCard()}
+
+              {/* Personalized Istanbul Intel Card */}
               {nextIstanbulCard && (
                 <section
                   className="rounded-2xl bg-[#131A22]/85 border border-[#24303F] p-4 space-y-2.5"
@@ -441,7 +900,7 @@ export default function App() {
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-sky-300">
                       <Compass className="w-4 h-4" />
-                      <span className="text-xs font-bold">معلومة سريعة عن تركيا (اختيارية)</span>
+                      <span className="text-xs font-bold">معلومة سريعة عن تركيا (مختارة لميولك)</span>
                     </div>
                     <button
                       type="button"
@@ -469,17 +928,49 @@ export default function App() {
             </>
           )}
 
-          {/* ==================== TAB 2: SUBJECTS ==================== */}
+          {/* ==================== TAB 2: SUBJECTS & REAL QUESTION COVERAGE ==================== */}
           {tab === 'subjects' && (
             <section className="space-y-3">
-              <div className="flex items-center justify-between" dir="rtl">
-                <h2 className="text-base font-bold text-white">مواد الشهادة الإعدادية (5 مواد)</h2>
-                <span className="text-xs text-slate-400">140 درجة</span>
+              {/* Total Coverage Banner across all 293 Guiding Model questions */}
+              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2.5">
+                <div className="flex items-center justify-between" dir="rtl">
+                  <h2 className="text-sm font-bold text-white">تغطية أسئلة النماذج الاسترشادية</h2>
+                  <span className="font-mono-tabular text-xs font-bold text-[#F5B700]">
+                    {totalCoverageStats.seen} / {totalCoverageStats.total}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 text-center">
+                  <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] py-2 px-1">
+                    <div className="text-[10px] text-slate-400">Total</div>
+                    <div className="text-sm font-extrabold text-white font-mono-tabular">
+                      {totalCoverageStats.total}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] py-2 px-1">
+                    <div className="text-[10px] text-sky-400">Seen</div>
+                    <div className="text-sm font-extrabold text-sky-300 font-mono-tabular">
+                      {totalCoverageStats.seen}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] py-2 px-1">
+                    <div className="text-[10px] text-emerald-400">Correct</div>
+                    <div className="text-sm font-extrabold text-emerald-300 font-mono-tabular">
+                      {totalCoverageStats.correct}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] py-2 px-1">
+                    <div className="text-[10px] text-amber-400">Unseen Left</div>
+                    <div className="text-sm font-extrabold text-amber-300 font-mono-tabular">
+                      {totalCoverageStats.unseenLeft}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {sectors.map((sec) => {
-                const doneCount = sec.touched + sec.soloPass + sec.delayedPass;
-                const pct = Math.round((doneCount / Math.max(1, sec.totalItems)) * 100);
+                const cov = coverage[sec.subject];
+                const covPct = Math.round((cov.seen / Math.max(1, cov.total)) * 100);
+                const doneLessons = sec.touched + sec.soloPass + sec.delayedPass;
                 const bestItem = pickBestForSubject(items, sec.subject, today);
                 return (
                   <div
@@ -492,7 +983,8 @@ export default function App() {
                           {SUBJECT_META[sec.subject].nameAr}
                         </div>
                         <div className="text-xs text-slate-400">
-                          {sec.marks} درجة · الامتحان {SUBJECT_META[sec.subject].examLabel}
+                          {sec.marks} درجة · الامتحان {SUBJECT_META[sec.subject].examLabel} · باقي{' '}
+                          {sec.daysLeft} يوم
                         </div>
                       </div>
                       {bestItem && (
@@ -504,6 +996,34 @@ export default function App() {
                           Start Lesson →
                         </button>
                       )}
+                    </div>
+
+                    {/* Exact Per-Subject Guiding Model Question Counters */}
+                    <div className="grid grid-cols-4 gap-1.5 text-center">
+                      <div className="rounded-lg bg-[#0B0F14] border border-[#24303F] py-1.5">
+                        <div className="text-[10px] text-slate-400">Total</div>
+                        <div className="text-xs font-extrabold text-white font-mono-tabular">
+                          {cov.total}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[#0B0F14] border border-[#24303F] py-1.5">
+                        <div className="text-[10px] text-sky-400">Seen</div>
+                        <div className="text-xs font-extrabold text-sky-300 font-mono-tabular">
+                          {cov.seen}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[#0B0F14] border border-[#24303F] py-1.5">
+                        <div className="text-[10px] text-emerald-400">Correct</div>
+                        <div className="text-xs font-extrabold text-emerald-300 font-mono-tabular">
+                          {cov.correct}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[#0B0F14] border border-[#24303F] py-1.5">
+                        <div className="text-[10px] text-amber-400">Unseen Left</div>
+                        <div className="text-xs font-extrabold text-amber-300 font-mono-tabular">
+                          {cov.unseenLeft}
+                        </div>
+                      </div>
                     </div>
 
                     {bestItem && (
@@ -519,15 +1039,15 @@ export default function App() {
                     <div className="h-2 w-full rounded-full bg-[#0B0F14] overflow-hidden border border-[#24303F]">
                       <div
                         className="h-full bg-[#22C55E] transition-all"
-                        style={{ width: `${pct}%` }}
+                        style={{ width: `${covPct}%` }}
                       />
                     </div>
 
-                    <div className="flex items-center justify-between text-xs text-slate-400" dir="rtl">
+                    <div className="flex items-center justify-between text-[11px] text-slate-400" dir="rtl">
+                      <span>تغطية الأسئلة: {covPct}%</span>
                       <span>
-                        الدروس التي تمت مراجعتها: {doneCount} من {sec.totalItems}
+                        الدروس المفتوحة: {doneLessons} من {sec.totalItems}
                       </span>
-                      <span>باقي {sec.daysLeft} يوم</span>
                     </div>
                   </div>
                 );
@@ -535,117 +1055,295 @@ export default function App() {
             </section>
           )}
 
-          {/* ==================== TAB 3: PREFERENCES & TURKEY CHOICE ==================== */}
-          {tab === 'prefs' && (
-            <section className="space-y-4" dir="rtl">
-              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-3">
-                <div className="flex items-center gap-2 text-[#38BDF8]">
-                  <Sparkles className="w-4 h-4" />
-                  <h2 className="text-sm font-bold">سؤال سريع لتظبيط أسلوبك (اختياري)</h2>
-                </div>
-                {daysSinceStart < 3 ? (
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    أول 3 أيام بنركز بس على المهام السهلة بدون أسئلة زيادة. بعد اليوم التالت هتظهرلك
-                    اختيارات سريعة تساعدنا نضبط التطبيق على مقاسك.
-                  </p>
-                ) : (() => {
-                    const answeredToday = state.tier2.scenariosAnswered.some((a) => a.day === today);
-                    const answeredIds = new Set(state.tier2.scenariosAnswered.map((a) => a.scenarioId));
-                    const nextSc = DAY4_SCENARIOS.find((s) => !answeredIds.has(s.id));
-                    if (answeredToday || !nextSc) {
-                      return (
-                        <p className="text-xs text-emerald-400">
-                          تمام! اختياراتك محفوظة على جهازك فقط.
-                        </p>
-                      );
-                    }
-                    return (
-                      <div className="space-y-2">
-                        <p className="text-xs text-slate-200">{nextSc.promptAr}</p>
-                        {nextSc.options.map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              updateState((s) => ({
-                                ...s,
-                                tier2: {
-                                  ...s.tier2,
-                                  scenariosAnswered: [
-                                    ...s.tier2.scenariosAnswered,
-                                    { day: today, scenarioId: nextSc.id, choiceId: opt.id },
-                                  ],
-                                },
-                              }));
-                              flash('Saved on your phone');
-                            }}
-                            className="w-full min-h-[44px] rounded-xl bg-[#0B0F14] border border-[#24303F] hover:border-[#F5B700] px-3 py-2 text-right text-xs text-slate-200"
-                          >
-                            {opt.labelAr}
-                          </button>
-                        ))}
-                      </div>
-                    );
-                  })()}
-              </div>
+          {/* ==================== TAB 3: DISCOVER (4-ROUND ADAPTIVE ENGINE) ==================== */}
+          {tab === 'discover' && (
+            <section className="space-y-4">
+              {/* Live Analyzed Profile & Personalized Scholarship Plan (appears once >=1 round is saved) */}
+              {analysis.completedRoundsCount > 0 && (
+                <div
+                  className="rounded-2xl bg-[#131A22] border border-emerald-500/45 p-4 space-y-3"
+                  dir="rtl"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-emerald-400">
+                      <Sparkles className="w-4 h-4 shrink-0" />
+                      <h2 className="text-sm font-bold">
+                        تحليل ميولك وخطتك التكيفية ({analysis.completedRoundsCount}/4)
+                      </h2>
+                    </div>
+                    {state.tier2.profileConfirmed && (
+                      <span className="text-[10px] font-bold text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded">
+                        Confirmed ✓
+                      </span>
+                    )}
+                  </div>
 
-              {/* Turkey Choice (Local Only) */}
-              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-white">رأيك الخاص في منحة تركيا</h3>
-                  <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded">
-                    Private
-                  </span>
+                  {analysis.topInclinations.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-400">أقوى ميولك العملية:</div>
+                      {analysis.topInclinations.map((inc) => (
+                        <div key={inc.key} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs text-white font-semibold">
+                            <span>{inc.labelAr}</span>
+                            <span className="font-mono-tabular text-[#F5B700]">{inc.pct}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-[#0B0F14] overflow-hidden">
+                            <div
+                              className="h-full bg-[#F5B700]"
+                              style={{ width: `${Math.min(100, inc.pct)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 space-y-1.5 text-xs">
+                    <div>
+                      <span className="text-slate-400">هدفك: </span>
+                      <strong className="text-white">{analysis.statedGoalAr}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">العائق الأساسي: </span>
+                      <span className="text-amber-300">{analysis.mainBlockerAr}</span>
+                    </div>
+                    {analysis.topValuesAr.length > 0 && (
+                      <div>
+                        <span className="text-slate-400">أهم قيمك: </span>
+                        <span className="text-sky-300">{analysis.topValuesAr.join(' · ')}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {state.tier2.turkeyBranch !== 'C_muted' && (
+                    <div className="rounded-xl bg-sky-500/10 border border-sky-500/35 p-3 space-y-1 text-xs">
+                      <div className="font-bold text-sky-300">
+                        إزاي منحة تركيا بتخدم ميولك وأهدافك؟
+                      </div>
+                      <p className="text-slate-200 leading-relaxed">
+                        {analysis.personalizedTurkeyBridgeAr}
+                      </p>
+                    </div>
+                  )}
+
+                  {!state.tier2.profileConfirmed && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateState((s) => ({
+                          ...s,
+                          tier2: { ...s.tier2, profileConfirmed: true },
+                        }));
+                        flash('Profile confirmed!');
+                      }}
+                      className="w-full min-h-[42px] rounded-xl bg-emerald-500 text-[#0B0F14] font-extrabold text-xs"
+                    >
+                      Profile Fits Me ✓
+                    </button>
+                  )}
                 </div>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  {isPostExam
-                    ? 'امتحانات الترم خلصت — اختيارك هنا يحدد هل نفتح تدريبات المقابلة ولا نركز على مسارك في مصر.'
-                    : 'التركيز دلوقتي على امتحانات يناير. اختيارك هنا سري تماماً على جهازك ولا يظهر في ملخص بابا.'}
-                </p>
-                <div className="space-y-2">
-                  {(
-                    [
-                      ['A_curious', 'مهتم أستكشف المنحة بعد الامتحانات', 'Interested'],
-                      ['B_ambivalent', 'لسه متردد — عايز معلومات بسيطة بس', 'Undecided'],
-                      ['C_muted', 'مش عايز أسافر — اخفي كروت تركيا نهائياً', 'Hide Turkey Cards'],
-                    ] as Array<[TurkeyBranch, string, string]>
-                  ).map(([val, descAr, btnEn]) => (
-                    <div
-                      key={val}
-                      className={`rounded-xl border p-3 flex items-center justify-between gap-2 ${
-                        state.tier2.turkeyBranch === val
-                          ? 'bg-[#F5B700]/10 border-[#F5B700]'
-                          : 'bg-[#0B0F14] border-[#24303F]'
+              )}
+
+              {/* 4-Round Selector Strip */}
+              <div className="grid grid-cols-4 gap-1.5">
+                {DISCOVERY_ROUNDS.map((r) => {
+                  const done = state.tier2.discovery.completedRounds.includes(r.round);
+                  const active = activeRound === r.round;
+                  return (
+                    <button
+                      key={r.round}
+                      type="button"
+                      onClick={() => setActiveRound(r.round)}
+                      className={`min-h-[44px] rounded-xl border text-xs font-bold flex flex-col items-center justify-center px-1 transition ${
+                        active
+                          ? 'bg-[#F5B700] text-[#0B0F14] border-[#F5B700]'
+                          : done
+                            ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                            : 'bg-[#131A22] border-[#24303F] text-slate-300'
                       }`}
                     >
-                      <span className="text-xs text-slate-200">{descAr}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          updateState((s) => ({
-                            ...s,
-                            tier2: { ...s.tier2, turkeyBranch: val },
-                          }));
-                          flash('Saved privately');
-                        }}
-                        className={`min-h-[38px] px-3 rounded-lg text-xs font-bold whitespace-nowrap ${
-                          state.tier2.turkeyBranch === val
-                            ? 'bg-[#F5B700] text-[#0B0F14]'
-                            : 'bg-[#131A22] border border-[#24303F] text-slate-200'
-                        }`}
-                      >
-                        {btnEn}
-                      </button>
+                      <span>Round {r.round}</span>
+                      <span className="text-[10px] opacity-85">{done ? 'Done ✓' : 'Open'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active Round Questions */}
+              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-4" dir="rtl">
+                <div className="space-y-1 border-b border-[#24303F] pb-3">
+                  <div className="text-[11px] font-bold text-[#F5B700]" dir="ltr">
+                    {roundMeta.titleEn}
+                  </div>
+                  <h3 className="text-base font-bold text-white">{roundMeta.titleAr}</h3>
+                  <p className="text-xs text-slate-400">{roundMeta.subtitleAr}</p>
+                </div>
+
+                {roundQuestions.map((q) => {
+                  const picked = state.tier2.discovery.answers[q.id] ?? [];
+                  return (
+                    <div key={q.id} className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-100 leading-relaxed">
+                          {q.promptAr}
+                        </p>
+                        {q.multiSelect && (
+                          <span className="text-[10px] font-bold text-sky-300 bg-sky-500/15 px-2 py-0.5 rounded shrink-0">
+                            {picked.length}/{q.multiSelect}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {q.options.map((opt) => {
+                          const isSelected = picked.includes(opt.id);
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => toggleDiscoveryOption(q.id, opt.id, q.multiSelect)}
+                              className={`w-full min-h-[44px] rounded-xl border px-3 py-2 text-right text-xs font-semibold transition ${
+                                isSelected
+                                  ? 'bg-[#F5B700]/15 border-[#F5B700] text-white'
+                                  : 'bg-[#0B0F14] border-[#24303F] text-slate-300 hover:border-slate-500'
+                              }`}
+                            >
+                              {opt.labelAr}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {q.allowCustomText && (
+                        <input
+                          type="text"
+                          value={state.tier2.discovery.customGoalText ?? ''}
+                          placeholder={q.customPlaceholderAr}
+                          onChange={(e) =>
+                            updateState((s) => ({
+                              ...s,
+                              tier2: {
+                                ...s.tier2,
+                                discovery: {
+                                  ...s.tier2.discovery,
+                                  customGoalText: e.target.value,
+                                },
+                              },
+                            }))
+                          }
+                          className="w-full min-h-[48px] rounded-xl bg-[#0B0F14] border border-[#24303F] focus:border-[#F5B700] focus:outline-none px-3.5 py-2 text-base text-white placeholder:text-slate-500"
+                        />
+                      )}
                     </div>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => saveDiscoveryRound(activeRound)}
+                  className="w-full min-h-[50px] rounded-xl bg-[#F5B700] hover:bg-amber-400 text-[#0B0F14] font-extrabold text-sm"
+                >
+                  Save Round {activeRound}
+                </button>
+              </div>
+
+              {/* Quick Turkey Autonomy Switch */}
+              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2.5" dir="rtl">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-white">حالة كروت منحة تركيا</h3>
+                  <span className="text-[10px] font-semibold text-slate-400">
+                    {isPostExam ? 'Post-Exam Mode' : 'Pre-Exam Mode'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5" dir="ltr">
+                  {(
+                    [
+                      ['A_curious', 'Interested'],
+                      ['B_ambivalent', 'Undecided'],
+                      ['C_muted', 'Hide Turkey'],
+                    ] as Array<[TurkeyBranch, string]>
+                  ).map(([val, btnEn]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => {
+                        updateState((s) => ({
+                          ...s,
+                          tier2: { ...s.tier2, turkeyBranch: val },
+                        }));
+                        flash('Updated');
+                      }}
+                      className={`min-h-[40px] rounded-xl text-xs font-bold border ${
+                        state.tier2.turkeyBranch === val
+                          ? 'bg-[#F5B700] text-[#0B0F14] border-[#F5B700]'
+                          : 'bg-[#0B0F14] border-[#24303F] text-slate-300'
+                      }`}
+                    >
+                      {btnEn}
+                    </button>
                   ))}
                 </div>
               </div>
             </section>
           )}
 
-          {/* ==================== TAB 4: DAD BRIEF & PRIVACY ==================== */}
+          {/* ==================== TAB 4: DAD BRIEF, DOCS & TELEGRAM SYNC ==================== */}
           {tab === 'dad' && (
             <section className="space-y-4" dir="rtl">
+              {/* Rotating Daily Scholarship Document Check Card (Mirrored from Today!) */}
+              {renderDailyDocCard()}
+
+              {/* Full 8-Document Expandable Checklist */}
+              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setAllDocsOpen((v) => !v)}
+                  className="w-full min-h-[48px] px-4 flex items-center justify-between text-xs font-bold text-sky-300"
+                >
+                  <span className="flex items-center gap-2">
+                    <FileCheck2 className="w-4 h-4" />
+                    <span>
+                      View All 8 Docs ({state.docsState.readyIds.length}/{TDV_DOCUMENTS.length} Ready)
+                    </span>
+                  </span>
+                  {allDocsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </button>
+                {allDocsOpen && (
+                  <div className="px-4 pb-4 space-y-2 border-t border-[#24303F] pt-3">
+                    {TDV_DOCUMENTS.map((doc) => {
+                      const isReady = state.docsState.readyIds.includes(doc.id);
+                      return (
+                        <div
+                          key={doc.id}
+                          className={`rounded-xl border p-3 flex items-center justify-between gap-2 ${
+                            isReady
+                              ? 'bg-emerald-500/10 border-emerald-500/40'
+                              : 'bg-[#0B0F14] border-[#24303F]'
+                          }`}
+                        >
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-bold text-white">{doc.titleAr}</div>
+                            <div className="text-[11px] text-slate-400">{doc.detailAr}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleDocReady(doc.id)}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold shrink-0 ${
+                              isReady
+                                ? 'bg-emerald-500 text-[#0B0F14]'
+                                : 'bg-[#131A22] border border-[#24303F] text-slate-300'
+                            }`}
+                          >
+                            {isReady ? 'Ready ✓' : 'Mark Ready'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Daily 5-Line Father Brief */}
               <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-bold text-white">ملخص اليوم لبابا (أنت بتشوفه الأول)</h2>
@@ -662,7 +1360,7 @@ export default function App() {
                         onClick={() =>
                           updateState((s) => ({ ...s, briefRequest: chip.id as AserRequestId }))
                         }
-                        className={`min-h-[42px] px-3 py-2 rounded-xl border text-right text-xs font-semibold flex items-center justify-between ${
+                        className={`min-h-[40px] px-3 py-2 rounded-xl border text-right text-xs font-semibold flex items-center justify-between ${
                           state.briefRequest === chip.id
                             ? 'bg-[#38BDF8]/15 border-[#38BDF8] text-white'
                             : 'bg-[#0B0F14] border-[#24303F] text-slate-300'
@@ -683,50 +1381,111 @@ export default function App() {
                   ))}
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-2" dir="ltr">
                   <button
                     type="button"
-                    onClick={async () => {
-                      const text = brief.plainText;
-                      if (navigator.share) {
-                        try {
-                          await navigator.share({ title: 'Super Aser Summary', text });
-                          updateState((s) => ({
-                            ...s,
-                            briefSentDays: Array.from(new Set([...s.briefSentDays, today])),
-                          }));
-                          flash('Summary shared!');
-                          return;
-                        } catch {
-                          /* cancelled */
-                        }
-                      }
-                      window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
-                    }}
-                    className="min-h-[46px] rounded-xl bg-[#22C55E] text-[#0B0F14] font-bold text-xs flex items-center justify-center gap-1.5"
+                    disabled={sendingKind !== null}
+                    onClick={() => handleTelegramSend('daily_brief', brief.plainText)}
+                    className="w-full min-h-[48px] rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-2"
                   >
                     <Send className="w-4 h-4" />
-                    <span>Send via WhatsApp</span>
+                    <span>
+                      {sendingKind === 'daily_brief' ? 'Sending...' : 'Send via Telegram'}
+                    </span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const text = brief.plainText;
+                        if (navigator.share) {
+                          try {
+                            await navigator.share({ title: 'Super Aser Summary', text });
+                            updateState((s) => ({
+                              ...s,
+                              briefSentDays: Array.from(new Set([...s.briefSentDays, today])),
+                            }));
+                            flash('Summary shared!');
+                            return;
+                          } catch {
+                            /* cancelled */
+                          }
+                        }
+                        window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+                      }}
+                      className="min-h-[44px] rounded-xl bg-[#22C55E] text-[#0B0F14] font-bold text-xs flex items-center justify-center gap-1.5"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Send via WhatsApp</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(brief.plainText);
+                          flash('Copied!');
+                        } catch {
+                          flash('Copy manually');
+                        }
+                      }}
+                      className="min-h-[44px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Summary</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Closed-Loop Cycle Analysis Dossier (For Father + Antigravity Cycle 2 Evolution) */}
+              <div className="rounded-2xl bg-[#131A22] border border-amber-500/35 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-bold text-[#F5B700]">
+                    تقرير تحليل الميول والدورة التكيفية
+                  </h2>
+                  <span className="text-[11px] font-bold text-slate-400">
+                    {analysis.completedRoundsCount}/4 Rounds
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  التقرير ده بيجمع نتائج جولات الاستكشاف، تغطية النماذج الاسترشادية (293 سؤال)، وحالة
+                  الأوراق عشان نبعتها لبابا ونطوّر بيها الخطة التكيفية في الدورة الجاية.
+                </p>
+                <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 text-[11px] text-slate-200 whitespace-pre-line leading-relaxed max-h-44 overflow-y-auto">
+                  {fullAnalysisText}
+                </div>
+                <div className="grid grid-cols-2 gap-2" dir="ltr">
+                  <button
+                    type="button"
+                    disabled={sendingKind !== null}
+                    onClick={() => handleTelegramSend('cycle_analysis', fullAnalysisText)}
+                    className="min-h-[44px] rounded-xl bg-[#F5B700] text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-1.5"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>
+                      {sendingKind === 'cycle_analysis' ? 'Sending...' : 'Send Analysis'}
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={async () => {
                       try {
-                        await navigator.clipboard.writeText(brief.plainText);
-                        flash('Copied!');
+                        await navigator.clipboard.writeText(fullAnalysisText);
+                        flash('Full Cycle Analysis copied!');
                       } catch {
-                        flash('Copy manually');
+                        flash('Copy failed');
                       }
                     }}
-                    className="min-h-[46px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5"
+                    className="min-h-[44px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
-                    <Copy className="w-4 h-4" />
-                    <span>Copy Summary</span>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy Analysis</span>
                   </button>
                 </div>
               </div>
 
-              {/* Hidden-by-default Advanced & Privacy Section */}
+              {/* Privacy & Advanced Options */}
               <div className="rounded-2xl bg-[#131A22] border border-[#24303F] overflow-hidden">
                 <button
                   type="button"
@@ -735,7 +1494,7 @@ export default function App() {
                 >
                   <span className="flex items-center gap-2">
                     <Settings className="w-4 h-4 text-slate-400" />
-                    <span>Privacy & Advanced Options</span>
+                    <span>Privacy &amp; Advanced Options</span>
                   </span>
                   {advancedOpen ? (
                     <ChevronUp className="w-4 h-4" />
@@ -746,7 +1505,7 @@ export default function App() {
 
                 {advancedOpen && (
                   <div className="px-4 pb-4 space-y-3 border-t border-[#24303F] pt-3">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-2 gap-2" dir="ltr">
                       <button
                         type="button"
                         onClick={async () => {
@@ -792,13 +1551,22 @@ export default function App() {
                         <span>Egypt Support Helplines</span>
                       </div>
                       <div className="flex flex-wrap gap-2 font-mono-tabular text-xs" dir="ltr">
-                        <a href="tel:123" className="px-2.5 py-1 rounded bg-[#131A22] border border-[#24303F] text-white">
+                        <a
+                          href="tel:123"
+                          className="px-2.5 py-1 rounded bg-[#131A22] border border-[#24303F] text-white"
+                        >
                           123
                         </a>
-                        <a href="tel:16328" className="px-2.5 py-1 rounded bg-[#131A22] border border-[#24303F] text-white">
+                        <a
+                          href="tel:16328"
+                          className="px-2.5 py-1 rounded bg-[#131A22] border border-[#24303F] text-white"
+                        >
                           16328
                         </a>
-                        <a href="tel:16000" className="px-2.5 py-1 rounded bg-[#131A22] border border-[#24303F] text-white">
+                        <a
+                          href="tel:16000"
+                          className="px-2.5 py-1 rounded bg-[#131A22] border border-[#24303F] text-white"
+                        >
                           16000
                         </a>
                       </div>
@@ -811,14 +1579,14 @@ export default function App() {
         </div>
       </main>
 
-      {/* Clean Bottom Navigation — 100% English Buttons */}
+      {/* Bottom 4-Tab Bar — 100% English Buttons */}
       <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0B0F14]/95 backdrop-blur border-t border-[#24303F] px-2 pt-1.5 pb-[calc(8px+env(safe-area-inset-bottom))]">
         <div className="max-w-[430px] mx-auto grid grid-cols-4 gap-1">
           {(
             [
               ['today', 'Today', Crosshair],
               ['subjects', 'Subjects', BookOpen],
-              ['prefs', 'Options', Sparkles],
+              ['discover', 'Discover', Sparkles],
               ['dad', 'Dad Brief', Shield],
             ] as const
           ).map(([id, label, Icon]) => {
