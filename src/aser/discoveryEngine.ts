@@ -353,16 +353,23 @@ export interface AserAnalysisReport {
   completedRoundsCount: number;
   isComplete: boolean;
   topInclinations: Array<{ key: InclinationKey; pct: number; labelAr: string }>;
+  allInclinations: Array<{ key: InclinationKey; score: number; pct: number; labelAr: string }>;
   topValuesAr: string[];
   preferredStyle: 'direct' | 'calm';
+  preferredStyleAr: string;
   statedGoalAr: string;
+  win2027Ar: string;
+  mainBlockerId: string;
   mainBlockerAr: string;
+  fatherDirectiveDoAr: string;
+  fatherDirectiveStopAr: string;
   turkeyAttractionAr: string[];
   turkeyFearAr: string[];
   personalizedGoalBannerAr: string;
   personalizedTurkeyBridgeAr: string;
   recommendedIntelOrder: string[];
   recommendedStudyPitchAr: string;
+  round1DetailsAr: Array<{ promptAr: string; pickedAr: string }>;
 }
 
 export function analyzeAserProfile(
@@ -411,21 +418,55 @@ export function analyzeAserProfile(
     .map((id) => valuesQ.options.find((o) => o.id === id)?.labelAr)
     .filter((x): x is string => Boolean(x));
 
+  const styleQ = DISCOVERY_QUESTIONS.find((q) => q.id === 'r2_style')!;
   const stylePicked = (ans.r2_style ?? [])[0];
   const preferredStyle: 'direct' | 'calm' = stylePicked === 'step_by_step' ? 'calm' : 'direct';
+  const preferredStyleAr =
+    styleQ.options.find((o) => o.id === stylePicked)?.labelAr || 'كلام مباشر وقصير بدون محاضرات';
 
-  // 3. Goal & Blocker
+  // 3. Goal, 2027 Win & Blocker
   const goalQ = DISCOVERY_QUESTIONS.find((q) => q.id === 'r3_goal')!;
-  const goalOpt = goalQ.options.find((o) => o.id === (ans.r3_goal ?? [])[0]);
+  const goalPickedId = (ans.r3_goal ?? [])[0] ?? '';
+  const goalOpt = goalQ.options.find((o) => o.id === goalPickedId);
   const statedGoalAr =
     (responses.customGoalText && responses.customGoalText.trim()) ||
     goalOpt?.labelAr ||
     'مجموع عالي في تالتة إعدادي يفتحلي كل الأبواب';
 
+  const winQ = DISCOVERY_QUESTIONS.find((q) => q.id === 'r3_win2027')!;
+  const win2027Ar =
+    winQ.options.find((o) => o.id === (ans.r3_win2027 ?? [])[0])?.labelAr || 'لم يُحدد بعد';
+
   const blockerQ = DISCOVERY_QUESTIONS.find((q) => q.id === 'r3_blocker')!;
+  const mainBlockerId = (ans.r3_blocker ?? [])[0] ?? '';
   const mainBlockerAr =
-    blockerQ.options.find((o) => o.id === (ans.r3_blocker ?? [])[0])?.labelAr ||
+    blockerQ.options.find((o) => o.id === mainBlockerId)?.labelAr ||
     'عدم معرفة نقطة البداية بوضوح';
+
+  // Tailored Father Directive directly calibrated to Aser's real self-reported blocker
+  const FATHER_DIRECTIVES: Record<string, { doAr: string; stopAr: string }> = {
+    pressure: {
+      doAr: 'سيبله اختيار ميعاد البداية بنفسه واكتفي بمتابعة إشعار تليجرام بصمت — استقلاليته هي مفتاح فتحه للتطبيق.',
+      stopAr: 'ممنوع الزنّ أو السؤال «فتحت التطبيق ولا لأ؟» — آسر صرّح بنفسه إن الضغط بيخليه يقفل المذاكرة فوراً.',
+    },
+    fear_fail: {
+      doAr: 'امدح البداية والجهد فقط («عاش إنك جربت درس النهارده») بدون أي سؤال عن الدرجات أو الغلطات.',
+      stopAr: 'ممنوع أي مقارنة بغيره أو تعليق على الأخطاء — الخوف من الفشل هو السبب اللي بيعطّله.',
+    },
+    emi_hard: {
+      doAr: 'شجّعه يسمع الشرح الصوتي بالمصري الأول قبل ما يقرأ الأسئلة الإنجليزي.',
+      stopAr: 'ممنوع استعجاله في الترجمة أو اختبار مفردات إنجليزي شفوي فجأة.',
+    },
+    too_much: {
+      doAr: 'ذكّره بهدوء إن المطلوب منه مهمة واحدة بس في اليوم من Super Aser ومش مطلوب يبص على باقي المنهج.',
+      stopAr: 'ممنوع الكلام عن حجم المنهج الكلي أو عدد المواد الباقية.',
+    },
+    boring: {
+      doAr: 'اربط نهاية المهمة بوقت راحته/لعبه بحرية كمكافأة طبيعية بدون شروط مستفزة.',
+      stopAr: 'ممنوع محاضرات طويلة عن أهمية المستقبل وقت ما يكون زهقان.',
+    },
+  };
+  const directive = FATHER_DIRECTIVES[mainBlockerId] ?? FATHER_DIRECTIVES.pressure;
 
   // 4. Turkey attractions & fears
   const attrQ = DISCOVERY_QUESTIONS.find((q) => q.id === 'r4_attractions')!;
@@ -438,7 +479,14 @@ export function analyzeAserProfile(
     .map((id) => fearQ.options.find((o) => o.id === id)?.labelAr)
     .filter((x): x is string => Boolean(x));
 
-  // 5. Personalized Adaptive Bridge
+  // Round 1 per-question breakdown for Detailed Analysis Report
+  const round1DetailsAr = DISCOVERY_QUESTIONS.filter((x) => x.round === 1).map((q) => {
+    const pickedId = (ans[q.id] ?? [])[0];
+    const pickedAr = q.options.find((o) => o.id === pickedId)?.labelAr ?? 'لم يُجب';
+    return { promptAr: q.promptAr, pickedAr };
+  });
+
+  // 5. Personalized Adaptive Bridge (Cycle 2: addresses Business + 3 Languages + ALL specific fears!)
   const primaryMeta = INCLINATION_LABELS[top1.key];
   const hasRound1 = (responses.completedRounds ?? []).includes(1);
   const personalizedGoalBannerAr = hasRound1
@@ -446,30 +494,68 @@ export function analyzeAserProfile(
     : 'اكمل جولات الاستكشاف (دقيقتين) عشان نضبط خطتك على هدفك وميولك';
 
   let personalizedTurkeyBridgeAr = primaryMeta.turkeyHookAr;
-  if ((ans.r4_fears ?? []).includes('fear_home')) {
-    personalizedTurkeyBridgeAr +=
-      ' (وبالنسبة لقلق الغربة: المنحة فيها تذكرة سفر لمصر كل صيف وصحاب من 97 دولة، والقرار بيفضل قرارك أنت 100%).';
-  } else if ((ans.r4_fears ?? []).includes('fear_turkish')) {
-    personalizedTurkeyBridgeAr +=
-      ' (وبالنسبة للغة التركية: أول سنة فيها 20 حصة تركي أسبوعياً + دروس تقوية مسائية لحد ما تتقنها بالتدريج).';
+  if (goalPickedId === 'business' || (ans.r4_attractions ?? []).includes('attr_lang')) {
+    personalizedTurkeyBridgeAr =
+      'في عالم البيزنس والشركات العالمية، شاب بيتكلم ٣ لغات (عربي + إنجليزي + تركي) وعنده شبكة علاقات من ٩٧ دولة من سن ١٥ سنة بيكون سابق غيره بسنين ضوئية — ' +
+      primaryMeta.turkeyHookAr;
+  }
+
+  const fearNotes: string[] = [];
+  const fears = ans.r4_fears ?? [];
+  if (fears.includes('fear_interview')) {
+    fearNotes.push(
+      'بالنسبة لقلق المقابلة والقرآن: تقييم المنحة 80% منه أكاديمي و20% بس ديني، وبعد امتحانات يناير عندنا 10 أسابيع هادية نتدرب فيهم على القراءة والمقابلة بدون أي توتر، وحتى لو ما حصلش نصيب مجموعك بيفتحلك STEM ومدارس WE في مصر.',
+    );
+  }
+  if (fears.includes('fear_dorm')) {
+    fearNotes.push(
+      'بالنسبة لقواعد السكن والموبايل: الموبايل مش ممنوع نهائياً؛ بيتقفل بس وقت الحصة والنوم والمذاكرة عشان التركيز ومفتوح في الراحة والويك إند.',
+    );
+  }
+  if (fears.includes('fear_home')) {
+    fearNotes.push(
+      'بالنسبة للغربة: المنحة فيها تذكرة سفر رايح جاي لمصر كل صيف وصحاب من 97 دولة، والقرار بيفضل قرارك أنت 100%.',
+    );
+  }
+  if (fears.includes('fear_turkish')) {
+    fearNotes.push(
+      'بالنسبة للغة التركية: أولى ثانوي فيها 20 حصة تركي أسبوعياً + دروس تقوية مسائية بالتدريج.',
+    );
+  }
+  if (fears.includes('fear_year')) {
+    fearNotes.push(
+      'بالنسبة للسنة الزيادة: هي سنة استثمار في لغة تالتة كاملة وشبكة دولية وشهادة معتمدة في مصر وأوروبا.',
+    );
+  }
+  if (fearNotes.length > 0) {
+    personalizedTurkeyBridgeAr += ` (${fearNotes.join(' · ')})`;
   }
 
   const recommendedStudyPitchAr =
-    'افتكر: تقييم المنحة التركية 80% منه أكاديمي (ومجموع الإعدادية بيفتحلك كمان STEM ومدارس WE) — كل درس بتقفّله النهارده بيكبّر اختياراتك!';
+    goalPickedId === 'business'
+      ? 'البيزنس والقيادة بيبدأوا بالتحكم في وقتك وإنجاز هدفك اليومي بنفسك — وكل درس بتقفّله بيقوّي الـ 80% الأكاديمي للمنحة ويفتحلك كل أبواب النجاح!'
+      : 'افتكر: تقييم المنحة التركية 80% منه أكاديمي (ومجموع الإعدادية بيفتحلك كمان STEM ومدارس WE) — كل درس بتقفّله النهارده بيكبّر اختياراتك!';
 
   return {
     completedRoundsCount: responses.completedRounds.length,
     isComplete: responses.completedRounds.length >= 4,
     topInclinations: [top1, top2].filter((x) => x.score > 0),
+    allInclinations: sortedInclinations,
     topValuesAr,
     preferredStyle,
+    preferredStyleAr,
     statedGoalAr,
+    win2027Ar,
+    mainBlockerId,
     mainBlockerAr,
+    fatherDirectiveDoAr: directive.doAr,
+    fatherDirectiveStopAr: directive.stopAr,
     turkeyAttractionAr,
     turkeyFearAr,
     personalizedGoalBannerAr,
     personalizedTurkeyBridgeAr,
     recommendedIntelOrder: primaryMeta.matchingIntelIds,
     recommendedStudyPitchAr,
+    round1DetailsAr,
   };
 }

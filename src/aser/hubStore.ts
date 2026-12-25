@@ -7,6 +7,7 @@ import {
   type DiscoveryResponses,
   type ScholarshipDocItem,
 } from './discoveryEngine';
+import { LESSON_TITLES } from './lessonTitles';
 import { SUBJECT_META, daysBetween, todayCairo } from './triage';
 
 export type TurkeyBranch = 'unexplored' | 'A_curious' | 'B_ambivalent' | 'C_muted';
@@ -529,7 +530,7 @@ export function buildFatherBrief(
   return { rhythm, lines, plainText };
 }
 
-/** Full Cycle Analysis Dossier (Transparent — previewed by Aser & Father before sending). */
+/** Comprehensive Multi-Section Cycle Analysis Dossier (Auto-splits cleanly across Telegram messages). */
 export function buildFullCycleAnalysisReport(
   state: HubState,
   analysis: AserAnalysisReport,
@@ -537,10 +538,34 @@ export function buildFullCycleAnalysisReport(
   today: string,
 ): string {
   const subjects: SubjectId[] = ['arabic', 'social', 'english', 'math', 'science'];
+
+  const totalQuestions = subjects.reduce((acc, s) => acc + coverage[s].total, 0);
+  const totalSeen = subjects.reduce((acc, s) => acc + coverage[s].seen, 0);
+  const totalCorrect = subjects.reduce((acc, s) => acc + coverage[s].correct, 0);
+  const totalUnseen = subjects.reduce((acc, s) => acc + coverage[s].unseenLeft, 0);
+  const totalPct = Math.round((totalSeen / Math.max(1, totalQuestions)) * 100);
+
   const covLines = subjects.map((s) => {
     const c = coverage[s];
-    return `- ${SUBJECT_META[s].nameEn}: Seen ${c.seen}/${c.total} | Correct ${c.correct} | Unseen Left ${c.unseenLeft}`;
+    const pct = Math.round((c.seen / Math.max(1, c.total)) * 100);
+    const blocks = state.blocksBySubject[s] ?? 0;
+    return `  • ${SUBJECT_META[s].nameAr} (${SUBJECT_META[s].nameEn}): شاف ${c.seen}/${c.total} (${pct}%) | صح ${c.correct} | متبقي ${c.unseenLeft} | دروس مكتملة ${blocks}`;
   });
+
+  // Recent studied lessons breakdown (last 6 events)
+  const recentLessons = state.events.slice(-6).reverse().map((ev) => {
+    const title = LESSON_TITLES[`${ev.subjectId}:${ev.archetypeId}`] ?? ev.archetypeId;
+    const mins = Math.max(1, Math.round(ev.durationSec / 60));
+    return `  • [${ev.day}] ${SUBJECT_META[ev.subjectId].nameAr} — ${title} (محاولات ${ev.attempts} · صح ${ev.passes} · ${mins} د)`;
+  });
+
+  // All 6 inclinations breakdown
+  const allInclLines = analysis.allInclinations.map(
+    (inc, idx) => `  ${idx + 1}. ${inc.labelAr}: ${inc.pct}%`,
+  );
+
+  // Round 1 exact scenario answers
+  const r1Lines = analysis.round1DetailsAr.map((row) => `  • ${row.promptAr}\n     ↳ اختار: ${row.pickedAr}`);
 
   const fbCounts: Record<MissionFeedbackRating, number> = {
     just_right: 0,
@@ -552,35 +577,60 @@ export function buildFullCycleAnalysisReport(
     fbCounts[fb.rating] = (fbCounts[fb.rating] ?? 0) + 1;
   }
 
-  const readyDocs = TDV_DOCUMENTS.filter((d) => state.docsState.readyIds.includes(d.id)).map(
-    (d) => d.titleAr,
-  );
-  const pendingDocs = TDV_DOCUMENTS.filter((d) => !state.docsState.readyIds.includes(d.id)).map(
-    (d) => d.titleAr,
+  const readyDocs = TDV_DOCUMENTS.filter((d) => state.docsState.readyIds.includes(d.id));
+  const pendingDocs = TDV_DOCUMENTS.filter((d) => !state.docsState.readyIds.includes(d.id));
+
+  const stanceLabels: Record<TurkeyBranch, string> = {
+    unexplored: 'لم يُحدد بعد',
+    A_curious: 'متحمس — يريد التجهيز للمنحة بعد يناير',
+    B_ambivalent: 'فضولي لكن متردد — يحتاج معلومات هادية بدون ضغط',
+    C_muted: 'رافض السفر حالياً — التركيز على مساره في مصر',
+  };
+
+  const totalMinutes = Math.round(
+    state.events.reduce((acc, e) => acc + (e.durationSec || 0), 0) / 60,
   );
 
-  const inclText =
-    analysis.topInclinations.length > 0
-      ? analysis.topInclinations.map((i) => `${i.labelAr} (${i.pct}%)`).join(' + ')
-      : 'لم تُستكمل الجولة ١ بعد';
-
-  const summary = [
-    `🧭 SUPER ASER — تقرير تحليل الدورة التكيفية (${today})`,
-    `• جولات الاستكشاف المكتملة: ${analysis.completedRoundsCount}/4`,
-    `• أقوى الميول: ${inclText}`,
-    `• أهم القيم: ${analysis.topValuesAr.length ? analysis.topValuesAr.join(' · ') : 'لم تُحدد بعد'}`,
-    `• هدف آسر: ${analysis.statedGoalAr}`,
-    `• أكبر عائق للمذاكرة: ${analysis.mainBlockerAr}`,
-    `• موقفه من منحة تركيا: ${state.tier2.turkeyBranch}`,
-    `• ما يشدّه في تركيا: ${analysis.turkeyAttractionAr.length ? analysis.turkeyAttractionAr.join(' · ') : 'لم يُحدد'}`,
-    `• مخاوفه من تركيا: ${analysis.turkeyFearAr.length ? analysis.turkeyFearAr.join(' · ') : 'لم يُحدد'}`,
-    `• ردود فعل المهام (5 ثواني): مناسب=${fbCounts.just_right} | تقيل=${fbCounts.too_heavy} | سهل=${fbCounts.too_easy} | محتاج توضيح=${fbCounts.confusing}`,
-    `• أوراق المنحة الجاهزة (${readyDocs.length}/${TDV_DOCUMENTS.length}): ${pendingDocs.length === 0 ? 'كلها جاهزة ✓' : `المتبقي ${pendingDocs.length}`}`,
-    `• تغطية النماذج الاسترشادية (293 سؤال):`,
+  const sections = [
+    `🧭 SUPER ASER — التقرير التحليلي التفصيلي للدورة التكيفية (${today})`,
+    `━━━━━━━━━━━━━━━━━━`,
+    `📌 ١) خريطة ميول آسر الكاملة (٦ محاور · الجولات ${analysis.completedRoundsCount}/4):`,
+    ...allInclLines,
+    ``,
+    `📌 ٢) القيم والأهداف وعائق المذاكرة الحقيقي:`,
+    `  • أهم القيم: ${analysis.topValuesAr.length ? analysis.topValuesAr.join(' · ') : 'لم تُحدد بعد'}`,
+    `  • أسلوب التشجيع المفضل: ${analysis.preferredStyleAr}`,
+    `  • هدف آسر (٣–٥ سنوات): ${analysis.statedGoalAr}`,
+    `  • الإنجاز اللي هيفخر بيه في ٢٠٢٧: ${analysis.win2027Ar}`,
+    `  • أكبر عائق بيخليه يأجل المذاكرة: ${analysis.mainBlockerAr}`,
+    ``,
+    `📌 ٣) ملف منحة تركيا ٢٠٢٧ (بصراحة آسر):`,
+    `  • الموقف الحالي: ${stanceLabels[state.tier2.turkeyBranch]}`,
+    `  • ما يشدّه في المنحة: ${analysis.turkeyAttractionAr.length ? analysis.turkeyAttractionAr.join(' · ') : 'لم يُحدد'}`,
+    `  • مخاوفه الصريحة: ${analysis.turkeyFearAr.length ? analysis.turkeyFearAr.join(' · ') : 'لم يُحدد'}`,
+    `  • جسر الإقناع التكيفي المقترح لآسر: ${analysis.personalizedTurkeyBridgeAr}`,
+    ``,
+    `📌 ٤) خطة التعامل للأب هذا الأسبوع (مبنية على عائق آسر):`,
+    `  ✅ اعمل (DO): ${analysis.fatherDirectiveDoAr}`,
+    `  ⛔ وقّف (STOP): ${analysis.fatherDirectiveStopAr}`,
+    ``,
+    `📌 ٥) تغطية النماذج الاسترشادية (الإجمالي: ${totalSeen}/${totalQuestions} سؤال = ${totalPct}% · صح ${totalCorrect} · متبقي ${totalUnseen}):`,
     ...covLines,
-  ].join('\n');
+    `  • أيام المذاكرة النشطة: ${state.activeDays.length} يوم · إجمالي وقت المذاكرة: ${totalMinutes} دقيقة`,
+    `  • تقييم الـ ٥ ثواني بعد الدروس: مناسب=${fbCounts.just_right} | تقيل=${fbCounts.too_heavy} | سهل=${fbCounts.too_easy} | محتاج توضيح=${fbCounts.confusing}`,
+    ...(recentLessons.length > 0
+      ? [``, `📌 ٦) آخر الدروس التي تم فتحها/حلّها:`, ...recentLessons]
+      : [``, `📌 ٦) آخر الدروس: لم يبدأ درساً بعد — أول مهمة جاهزة على شاشة Today.`]),
+    ``,
+    `📌 ٧) متابعة مستندات منحة تركيا (${readyDocs.length}/${TDV_DOCUMENTS.length} جاهز):`,
+    `  ✅ الجاهزة (${readyDocs.length}): ${readyDocs.length ? readyDocs.map((d) => d.titleAr).join(' | ') : 'لا يوجد بعد'}`,
+    `  ⏳ المتبقية (${pendingDocs.length}): ${pendingDocs.length ? pendingDocs.map((d) => d.titleAr).join(' | ') : 'اكتمل الملف بالكامل ✓'}`,
+    ``,
+    `📌 ٨) تفاصيل اختيارات الجولة الأولى (مواقف الميول):`,
+    ...r1Lines,
+  ];
 
-  return summary;
+  return sections.join('\n');
 }
 
 export function makeMsgCode(day: string, rev: number): string {

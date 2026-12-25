@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -7,9 +7,11 @@ import {
   Compass,
   Copy,
   Crosshair,
+  Download,
   ExternalLink,
   FileCheck2,
   HelpCircle,
+  Loader2,
   Lock,
   RefreshCw,
   Send,
@@ -17,8 +19,10 @@ import {
   Shield,
   ShieldAlert,
   Sparkles,
+  Square,
   Target,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import { buildDropUrl, type DropEvent, type SubjectId } from './aser/contract';
@@ -28,6 +32,14 @@ import {
   TDV_DOCUMENTS,
   analyzeAserProfile,
 } from './aser/discoveryEngine';
+import {
+  clearAllOfflineAudio,
+  downloadAllOfflineAudio,
+  inspectOfflineAudioStatus,
+  loadUnifiedAudioManifest,
+  type OfflineAudioProgress,
+  type UnifiedAudioClip,
+} from './aser/offlineAudioManager';
 import { LESSON_TITLES } from './aser/lessonTitles';
 import {
   EXAM_DATE,
@@ -172,8 +184,84 @@ export default function App() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [sendingKind, setSendingKind] = useState<'daily_brief' | 'cycle_analysis' | null>(null);
+  const [audioManifest, setAudioManifest] = useState<UnifiedAudioClip[]>([]);
+  const [audioStatus, setAudioStatus] = useState<OfflineAudioProgress | null>(null);
+  const [audioDownloading, setAudioDownloading] = useState(false);
+  const [audioDetailsOpen, setAudioDetailsOpen] = useState(false);
+  const audioAbortRef = useRef<AbortController | null>(null);
 
   const today = todayCairo();
+
+  // Load 129-clip unified offline audio manifest & inspect live IndexedDB status across all 5 apps
+  useEffect(() => {
+    let active = true;
+    void loadUnifiedAudioManifest()
+      .then(async (manifest) => {
+        if (!active) return;
+        setAudioManifest(manifest);
+        const st = await inspectOfflineAudioStatus(manifest);
+        if (active) setAudioStatus(st);
+      })
+      .catch(() => {
+        /* ignore offline manifest error */
+      });
+    return () => {
+      active = false;
+      audioAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleToggleAudioDownload = async () => {
+    if (audioDownloading) {
+      audioAbortRef.current?.abort();
+      setAudioDownloading(false);
+      flash('Audio download paused');
+      return;
+    }
+    let manifest = audioManifest;
+    if (manifest.length === 0) {
+      try {
+        manifest = await loadUnifiedAudioManifest();
+        setAudioManifest(manifest);
+      } catch {
+        flash('Could not load audio list — check Wi-Fi');
+        return;
+      }
+    }
+    const ac = new AbortController();
+    audioAbortRef.current = ac;
+    setAudioDownloading(true);
+    setAudioDetailsOpen(true);
+    try {
+      const res = await downloadAllOfflineAudio(
+        manifest,
+        (p) => setAudioStatus(p),
+        ac.signal,
+      );
+      setAudioStatus(res);
+      if (!ac.signal.aborted) {
+        if (res.failed === 0 && res.saved >= res.total) {
+          flash(`All ${res.total} audio clips saved offline ✓`);
+        } else if (res.failed > 0) {
+          flash(`Saved ${res.saved}/${res.total} · ${res.failed} failed (tap Retry)`);
+        }
+      }
+    } finally {
+      setAudioDownloading(false);
+      audioAbortRef.current = null;
+    }
+  };
+
+  const handleClearOfflineAudio = async () => {
+    audioAbortRef.current?.abort();
+    setAudioDownloading(false);
+    if (audioManifest.length > 0) {
+      await clearAllOfflineAudio(audioManifest);
+      const st = await inspectOfflineAudioStatus(audioManifest);
+      setAudioStatus(st);
+      flash('Offline audio cleared');
+    }
+  };
 
   const dispatchAutoSync = (
     targetState: HubState,
@@ -541,6 +629,149 @@ export default function App() {
     } else {
       flash('Could not reach server — use WhatsApp or Copy');
     }
+  };
+
+  // Reusable 1-Tap Unified Offline Audio Manager Card (downloads all 129 clips for all 5 apps)
+  const renderOfflineAudioCard = () => {
+    const total = audioStatus?.total ?? 129;
+    const saved = audioStatus?.saved ?? 0;
+    const failed = audioStatus?.failed ?? 0;
+    const pct = total > 0 ? Math.round((saved / total) * 100) : 0;
+    const allReady = total > 0 && saved >= total;
+
+    return (
+      <section className="rounded-2xl bg-[#131A22] border border-sky-500/35 p-4 space-y-3" dir="rtl">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-sky-300">
+            <Volume2 className="w-4 h-4 shrink-0" />
+            <span className="text-xs font-bold">تنزيل كل الشرح الصوتي للأوفلاين (٥ مواد)</span>
+          </div>
+          <span
+            className="font-mono-tabular text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#0B0F14] border border-[#24303F] text-sky-300"
+            dir="ltr"
+          >
+            {saved} / {total} ({pct}%)
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          ضغطة واحدة هنا تنزّل تسجيلات المواد الخمسة كلها وتربطها تلقائياً بالتطبيقات عشان تشتغل بدون نت.
+        </p>
+
+        {/* Overall Progress Bar */}
+        <div className="h-2.5 w-full rounded-full bg-[#0B0F14] overflow-hidden border border-[#24303F]">
+          <div
+            className={`h-full transition-all duration-300 ${
+              allReady ? 'bg-emerald-400' : audioDownloading ? 'bg-[#F5B700]' : 'bg-sky-400'
+            }`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+
+        {audioDownloading && audioStatus?.currentLabel && (
+          <div className="text-[11px] text-amber-300 truncate">
+            جاري التنزيل الآن: {audioStatus.currentLabel}
+          </div>
+        )}
+
+        {!audioDownloading && failed > 0 && (
+          <div className="rounded-xl bg-amber-500/10 border border-amber-500/40 px-3 py-2 text-[11px] text-amber-200 space-y-1">
+            <div>تعذّر تنزيل {failed} تسجيل بسبب الشبكة — اضغط Retry Failed لاستكمالهم فقط.</div>
+            {audioStatus?.failedLabels && audioStatus.failedLabels.length > 0 && (
+              <div className="text-[10px] text-amber-300/90 truncate">
+                {audioStatus.failedLabels.slice(0, 3).join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 1-Tap English Action Buttons */}
+        <div className="flex items-center gap-2" dir="ltr">
+          <button
+            type="button"
+            onClick={() => void handleToggleAudioDownload()}
+            className={`flex-1 min-h-[46px] px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 transition ${
+              audioDownloading
+                ? 'bg-amber-500/20 border border-amber-400 text-amber-200'
+                : allReady
+                  ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300'
+                  : 'bg-sky-500 hover:bg-sky-400 text-[#0B0F14]'
+            }`}
+          >
+            {audioDownloading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <Square className="w-3 h-3 fill-current" />
+                <span>Pause ({saved}/{total})</span>
+              </>
+            ) : allReady ? (
+              <>
+                <CheckCircle2 className="w-4 h-4" />
+                <span>All {total} Ready Offline ✓</span>
+              </>
+            ) : failed > 0 ? (
+              <>
+                <RefreshCw className="w-4 h-4" />
+                <span>Retry Failed ({failed})</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4" />
+                <span>{saved > 0 ? `Resume Download (${saved}/${total})` : 'Download All Audio'}</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAudioDetailsOpen((v) => !v)}
+            className="min-h-[46px] px-3 rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-300 text-xs font-bold inline-flex items-center gap-1"
+          >
+            <span>Status</span>
+            {audioDetailsOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+
+        {/* Per-Subject Live Offline Status Breakdown */}
+        {audioDetailsOpen && audioStatus && (
+          <div className="space-y-2 border-t border-[#24303F] pt-3">
+            <div className="grid grid-cols-1 gap-1.5">
+              {(['math', 'science', 'arabic', 'english', 'social'] as SubjectId[]).map((sid) => {
+                const sub = audioStatus.bySubject[sid];
+                const subPct = sub.total > 0 ? Math.round((sub.saved / sub.total) * 100) : 0;
+                return (
+                  <div
+                    key={sid}
+                    className="rounded-lg bg-[#0B0F14] border border-[#24303F] px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="font-semibold text-slate-200">{SUBJECT_META[sid].nameAr}</span>
+                    <div className="flex items-center gap-2 font-mono-tabular" dir="ltr">
+                      <span className={sub.saved >= sub.total && sub.total > 0 ? 'text-emerald-400 font-bold' : 'text-sky-300 font-bold'}>
+                        {sub.saved}/{sub.total} ({subPct}%)
+                      </span>
+                      {sub.failed > 0 && (
+                        <span className="text-[10px] text-amber-300">({sub.failed} err)</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {saved > 0 && !audioDownloading && (
+              <button
+                type="button"
+                onClick={() => void handleClearOfflineAudio()}
+                className="w-full min-h-[38px] rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center justify-center gap-1.5"
+                dir="ltr"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear Cached Audio</span>
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+    );
   };
 
   // Reusable Rotating Daily Scholarship Document Check Card (appears on BOTH Today and Dad Brief)
@@ -992,6 +1223,9 @@ export default function App() {
               {/* Rotating Daily Scholarship Document Check Card (Also mirrored in Dad Brief) */}
               {renderDailyDocCard()}
 
+              {/* 1-Tap Unified Offline Audio Manager (All 5 Study Apps) */}
+              {renderOfflineAudioCard()}
+
               {/* Personalized Istanbul Intel Card */}
               {nextIstanbulCard && (
                 <section
@@ -1032,6 +1266,9 @@ export default function App() {
           {/* ==================== TAB 2: SUBJECTS & REAL QUESTION COVERAGE ==================== */}
           {tab === 'subjects' && (
             <section className="space-y-3">
+              {/* 1-Tap Unified Offline Audio Manager */}
+              {renderOfflineAudioCard()}
+
               {/* Total Coverage Banner across all 293 Guiding Model questions */}
               <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2.5">
                 <div className="flex items-center justify-between" dir="rtl">
