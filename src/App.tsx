@@ -42,6 +42,7 @@ import {
 import {
   ASER_REQUEST_CHIPS,
   ISTANBUL_INTEL_CARDS,
+  autoSyncSnapshot,
   buildFatherBrief,
   buildFullCycleAnalysisReport,
   buildSanitizedSnapshot,
@@ -49,6 +50,7 @@ import {
   getWeeklySafeZone,
   ingestOutbox,
   loadHubState,
+  makeMsgCode,
   readQuestionCoverage,
   saveHubState,
   sendReportToBackend,
@@ -173,24 +175,71 @@ export default function App() {
 
   const today = todayCairo();
 
+  const dispatchAutoSync = (
+    targetState: HubState,
+    trigger: string,
+    includeCycleAnalysis = false,
+  ) => {
+    void autoSyncSnapshot(targetState, trigger, {
+      sendInstant: true,
+      includeCycleAnalysis,
+    }).then((res) => {
+      if (res.ok) {
+        setState((cur) => {
+          const updated: HubState = {
+            ...cur,
+            sync: {
+              ...cur.sync,
+              lastSyncedRev: Math.max(cur.sync.lastSyncedRev, targetState.sync.rev),
+              lastMsgCode: res.msgCode,
+              lastSyncStatus: 'synced',
+            },
+          };
+          saveHubState(updated);
+          return updated;
+        });
+      }
+    });
+  };
+
   useEffect(() => {
     const sync = () => {
       setCoverage(readQuestionCoverage());
       setState((prev) => {
         const { next, newlyIngested } = ingestOutbox(prev);
         if (newlyIngested.length > 0) {
+          const nextRev = prev.sync.rev + 1;
+          const nextCode = makeMsgCode(todayCairo(), nextRev);
+          const withRev: HubState = {
+            ...next,
+            sync: {
+              ...next.sync,
+              rev: nextRev,
+              lastMsgCode: nextCode,
+              lastSyncStatus: 'pending',
+            },
+          };
+          saveHubState(withRev);
           setRecentDrop(newlyIngested[newlyIngested.length - 1]);
           setRecentFeedbackSaved(false);
           setTab('today');
+          dispatchAutoSync(withRev, 'MISSION', false);
+          return withRev;
+        }
+        // Retry any offline-pending auto-sync when connectivity/focus returns
+        if (next.sync.rev > next.sync.lastSyncedRev) {
+          dispatchAutoSync(next, 'RETRY', false);
         }
         return next;
       });
     };
     sync();
     window.addEventListener('focus', sync);
+    window.addEventListener('online', sync);
     window.addEventListener('hashchange', sync);
     return () => {
       window.removeEventListener('focus', sync);
+      window.removeEventListener('online', sync);
       window.removeEventListener('hashchange', sync);
     };
   }, []);
@@ -289,13 +338,25 @@ export default function App() {
   };
 
   const markDocReady = (docId: string) => {
-    updateState((s) => ({
-      ...s,
-      docsState: {
-        ...s.docsState,
-        readyIds: Array.from(new Set([...s.docsState.readyIds, docId])),
-      },
-    }));
+    setState((prev) => {
+      const nextRev = prev.sync.rev + 1;
+      const next: HubState = {
+        ...prev,
+        docsState: {
+          ...prev.docsState,
+          readyIds: Array.from(new Set([...prev.docsState.readyIds, docId])),
+        },
+        sync: {
+          ...prev.sync,
+          rev: nextRev,
+          lastMsgCode: makeMsgCode(today, nextRev),
+          lastSyncStatus: 'pending',
+        },
+      };
+      saveHubState(next);
+      dispatchAutoSync(next, 'DOC-READY', false);
+      return next;
+    });
     flash('Document marked Ready ✓');
   };
 
@@ -328,22 +389,34 @@ export default function App() {
 
   const recordMissionFeedback = (rating: MissionFeedbackRating) => {
     if (!recentDrop) return;
-    updateState((s) => ({
-      ...s,
-      ui: {
-        ...s.ui,
-        tone: rating === 'confusing' || rating === 'too_heavy' ? 'calm' : s.ui.tone,
-      },
-      feedbackHistory: [
-        ...s.feedbackHistory,
-        {
-          day: today,
-          subjectId: recentDrop.subjectId,
-          archetypeId: recentDrop.archetypeId,
-          rating,
+    setState((prev) => {
+      const nextRev = prev.sync.rev + 1;
+      const next: HubState = {
+        ...prev,
+        ui: {
+          ...prev.ui,
+          tone: rating === 'confusing' || rating === 'too_heavy' ? 'calm' : prev.ui.tone,
         },
-      ].slice(-60),
-    }));
+        feedbackHistory: [
+          ...prev.feedbackHistory,
+          {
+            day: today,
+            subjectId: recentDrop.subjectId,
+            archetypeId: recentDrop.archetypeId,
+            rating,
+          },
+        ].slice(-60),
+        sync: {
+          ...prev.sync,
+          rev: nextRev,
+          lastMsgCode: makeMsgCode(today, nextRev),
+          lastSyncStatus: 'pending',
+        },
+      };
+      saveHubState(next);
+      dispatchAutoSync(next, `FEEDBACK-${rating.toUpperCase()}`, false);
+      return next;
+    });
     setRecentFeedbackSaved(true);
     flash('Feedback saved · Plan updated');
   };
@@ -388,29 +461,39 @@ export default function App() {
       return;
     }
 
-    updateState((s) => {
-      const nextCompleted = Array.from(new Set([...s.tier2.discovery.completedRounds, round])).sort();
-      let nextTurkey = s.tier2.turkeyBranch;
+    setState((prev) => {
+      const nextCompleted = Array.from(new Set([...prev.tier2.discovery.completedRounds, round])).sort();
+      let nextTurkey = prev.tier2.turkeyBranch;
       if (round === 4) {
-        const stance = (s.tier2.discovery.answers.r4_stance ?? [])[0] as TurkeyBranch | undefined;
+        const stance = (prev.tier2.discovery.answers.r4_stance ?? [])[0] as TurkeyBranch | undefined;
         if (stance === 'A_curious' || stance === 'B_ambivalent' || stance === 'C_muted') {
           nextTurkey = stance;
         }
       }
-      let nextTone = s.ui.tone;
+      let nextTone = prev.ui.tone;
       if (round === 2) {
-        const style = (s.tier2.discovery.answers.r2_style ?? [])[0];
+        const style = (prev.tier2.discovery.answers.r2_style ?? [])[0];
         nextTone = style === 'step_by_step' ? 'calm' : 'direct';
       }
-      return {
-        ...s,
-        ui: { ...s.ui, tone: nextTone },
+      const nextRev = prev.sync.rev + 1;
+      const next: HubState = {
+        ...prev,
+        ui: { ...prev.ui, tone: nextTone },
+        sync: {
+          ...prev.sync,
+          rev: nextRev,
+          lastMsgCode: makeMsgCode(today, nextRev),
+          lastSyncStatus: 'pending',
+        },
         tier2: {
-          ...s.tier2,
+          ...prev.tier2,
           turkeyBranch: nextTurkey,
-          discovery: { ...s.tier2.discovery, completedRounds: nextCompleted },
+          discovery: { ...prev.tier2.discovery, completedRounds: nextCompleted },
         },
       };
+      saveHubState(next);
+      dispatchAutoSync(next, `DISCOVER-R${round}`, nextCompleted.length >= 4);
+      return next;
     });
 
     if (round < 4) {
@@ -424,18 +507,35 @@ export default function App() {
 
   const handleTelegramSend = async (kind: 'daily_brief' | 'cycle_analysis', text: string) => {
     setSendingKind(kind);
-    const res = await sendReportToBackend(kind, text, {
-      day: today,
-      docsReady: state.docsState.readyIds.length,
-      discoveryRounds: state.tier2.discovery.completedRounds.length,
-    });
+    const nextRev = Math.max(1, state.sync.rev + 1);
+    const manualCode = makeMsgCode(today, nextRev);
+    const res = await sendReportToBackend(
+      kind,
+      text,
+      {
+        day: today,
+        docsReady: state.docsState.readyIds.length,
+        discoveryRounds: state.tier2.discovery.completedRounds.length,
+      },
+      manualCode,
+    );
     setSendingKind(null);
     if (res.ok) {
       updateState((s) => ({
         ...s,
         briefSentDays: Array.from(new Set([...s.briefSentDays, today])),
+        sync: {
+          rev: nextRev,
+          lastSyncedRev: nextRev,
+          lastMsgCode: res.msgCode || manualCode,
+          lastSyncStatus: 'synced',
+        },
       }));
-      flash(kind === 'daily_brief' ? 'Sent to Dad via Telegram ✓' : 'Cycle Analysis sent via Telegram ✓');
+      flash(
+        kind === 'daily_brief'
+          ? `Sent via Telegram (${res.msgCode || manualCode}) ✓`
+          : `Analysis sent (${res.msgCode || manualCode}) ✓`,
+      );
     } else if (res.reason === 'TELEGRAM_NOT_CONFIGURED') {
       flash('Telegram Bot not linked on Vercel yet — use WhatsApp or Copy');
     } else {
@@ -566,7 +666,8 @@ export default function App() {
               <h2 className="text-sm font-bold">الخصوصية والشفافية 100%</h2>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              كل حاجة بتتحفظ على موبايلك، ومفيش أي رسالة بتتبعت لبابا غير لما تشوفها وتضغط إرسال بنفسك.
+              تحديث الإنجاز اليومي (اسم الدرس وعداد النماذج وأوراق المنحة) بيتبعت لبابا تلقائياً عشان يطمن
+              بكود خاص لكل رسالة — ومفيش درجات أو أخطاء بتتبعت أبداً.
             </p>
           </section>
 
@@ -1345,9 +1446,21 @@ export default function App() {
 
               {/* Daily 5-Line Father Brief */}
               <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-bold text-white">ملخص اليوم لبابا (أنت بتشوفه الأول)</h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-white">ملخص اليوم لبابا (مزامنة تلقائية + يدوية)</h2>
                   <span className="font-mono-tabular text-[11px] text-slate-400">{today}</span>
+                </div>
+
+                {/* Transparent Auto-Sync & Unique Message Code Status */}
+                <div className="rounded-xl bg-[#0B0F14] border border-sky-500/30 px-3 py-2 text-[11px] text-slate-300 flex items-center justify-between gap-2">
+                  <span>
+                    إرسال فوري + تأكيد يومي 9 مساءً (بدون درجات أو أخطاء)
+                  </span>
+                  <span className="font-mono-tabular text-[10px] font-bold text-sky-300 shrink-0" dir="ltr">
+                    {state.sync.lastMsgCode
+                      ? `${state.sync.lastMsgCode} · ${state.sync.lastSyncStatus === 'synced' ? 'Synced ✓' : 'Pending'}`
+                      : 'Auto-Sync Ready'}
+                  </span>
                 </div>
 
                 <div className="space-y-1.5">

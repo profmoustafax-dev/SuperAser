@@ -2,6 +2,7 @@
 import { OUTBOX_KEY, type DropEvent, type SubjectId } from './contract';
 import {
   TDV_DOCUMENTS,
+  analyzeAserProfile,
   type AserAnalysisReport,
   type DiscoveryResponses,
   type ScholarshipDocItem,
@@ -73,6 +74,12 @@ export interface HubState {
   briefSentDays: string[];
   docsState: DocsChecklistState;
   feedbackHistory: MissionFeedbackEntry[];
+  sync: {
+    rev: number;
+    lastSyncedRev: number;
+    lastMsgCode: string | null;
+    lastSyncStatus: 'idle' | 'synced' | 'pending';
+  };
   tier2: {
     turkeyBranch: TurkeyBranch;
     intelSkippedIds: string[];
@@ -222,6 +229,12 @@ function defaultState(): HubState {
       deferredToday: {},
     },
     feedbackHistory: [],
+    sync: {
+      rev: 0,
+      lastSyncedRev: 0,
+      lastMsgCode: null,
+      lastSyncStatus: 'idle',
+    },
     tier2: {
       turkeyBranch: 'unexplored',
       intelSkippedIds: [],
@@ -254,6 +267,12 @@ export function loadHubState(): HubState {
         deferredToday: parsed.docsState?.deferredToday ?? {},
       },
       feedbackHistory: Array.isArray(parsed.feedbackHistory) ? parsed.feedbackHistory : [],
+      sync: {
+        rev: typeof parsed.sync?.rev === 'number' ? parsed.sync.rev : 0,
+        lastSyncedRev: typeof parsed.sync?.lastSyncedRev === 'number' ? parsed.sync.lastSyncedRev : 0,
+        lastMsgCode: typeof parsed.sync?.lastMsgCode === 'string' ? parsed.sync.lastMsgCode : null,
+        lastSyncStatus: parsed.sync?.lastSyncStatus ?? 'idle',
+      },
       tier2: {
         ...base.tier2,
         ...parsedTier2,
@@ -564,28 +583,102 @@ export function buildFullCycleAnalysisReport(
   return summary;
 }
 
+export function makeMsgCode(day: string, rev: number): string {
+  const compact = day.replace(/-/g, '').slice(2);
+  return `SA-${compact}-R${String(Math.max(1, rev)).padStart(2, '0')}`;
+}
+
 /** Explicit user-triggered send to our shared Vercel backend (/api/parent-brief -> Telegram Bot). */
 export async function sendReportToBackend(
   kind: 'daily_brief' | 'cycle_analysis',
   text: string,
   meta?: Record<string, unknown>,
-): Promise<{ ok: boolean; delivered?: string; reason?: string; error?: string }> {
+  msgCode?: string,
+): Promise<{ ok: boolean; msgCode?: string; delivered?: string; reason?: string; error?: string }> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 10000);
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/api/parent-brief`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, text, meta }),
+      body: JSON.stringify({ kind, text, meta, msgCode }),
       signal: controller.signal,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       return { ok: false, reason: data.code || data.reason, error: data.error || `HTTP ${res.status}` };
     }
-    return { ok: Boolean(data.ok), delivered: data.delivered, reason: data.reason, error: data.error };
+    return {
+      ok: Boolean(data.ok),
+      msgCode: data.msgCode,
+      delivered: data.delivered,
+      reason: data.reason,
+      error: data.error,
+    };
   } catch (err) {
     return { ok: false, reason: 'NETWORK_ERROR', error: String(err) };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * Dual-delivery automatic sync:
+ * 1) Sends instant Telegram notification with unique code [SA-YYMMDD-R##]
+ * 2) Saves latest cloud snapshot to Upstash Redis for the 9:00 PM Cairo Daily Backup Cron
+ */
+export async function autoSyncSnapshot(
+  state: HubState,
+  trigger: string,
+  options?: { sendInstant?: boolean; includeCycleAnalysis?: boolean },
+): Promise<{ ok: boolean; msgCode: string; instantSent: boolean; cloudSaved: boolean; reason?: string }> {
+  const today = todayCairo();
+  const rev = Math.max(1, state.sync.rev);
+  const msgCode = makeMsgCode(today, rev);
+  const coverage = readQuestionCoverage();
+  const analysis = analyzeAserProfile(state.tier2.discovery, state.blocksBySubject);
+  const brief = buildFatherBrief(state, today, coverage);
+  const cycleAnalysisText = buildFullCycleAnalysisReport(state, analysis, coverage, today);
+
+  const vals = Object.values(coverage);
+  const meta = {
+    totalSeen: vals.reduce((a, b) => a + b.seen, 0),
+    totalQuestions: vals.reduce((a, b) => a + b.total, 0),
+    totalCorrect: vals.reduce((a, b) => a + b.correct, 0),
+    docsReady: state.docsState.readyIds.length,
+    docsTotal: TDV_DOCUMENTS.length,
+    discoveryRounds: state.tier2.discovery.completedRounds.length,
+  };
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(`${BACKEND_BASE_URL}/api/aser-sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        msgCode,
+        rev,
+        day: today,
+        trigger,
+        dailyBriefText: brief.plainText,
+        cycleAnalysisText,
+        sendInstant: options?.sendInstant ?? true,
+        includeCycleAnalysis: options?.includeCycleAnalysis ?? false,
+        meta,
+      }),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: Boolean(res.ok && data.ok),
+      msgCode: data.msgCode || msgCode,
+      instantSent: Boolean(data.instantSent),
+      cloudSaved: Boolean(data.cloudSaved),
+      reason: data.reason,
+    };
+  } catch {
+    return { ok: false, msgCode, instantSent: false, cloudSaved: false, reason: 'NETWORK_ERROR' };
   } finally {
     window.clearTimeout(timer);
   }
