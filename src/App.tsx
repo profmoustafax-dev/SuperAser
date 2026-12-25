@@ -156,36 +156,31 @@ export default function App() {
             </span>
           </div>
 
-          {/* Card 1: Role Lock */}
+          {/* Card 1: Clean, High-Status Welcome (Zero defensive/weird phrasing) */}
           <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2" dir="rtl">
-            <h1 className="text-lg font-bold text-white">أهلاً يا آسر — أنا مساعد مذاكرة تكتيكي بس</h1>
+            <h1 className="text-lg font-bold text-white">أهلاً يا آسر — لوبي الـ 140 درجة</h1>
             <p className="text-sm text-slate-300 leading-relaxed">
-              أنا برنامج (AI Co-Pilot) مش دكتور نفسي، مش مدرس، ومش تطبيق تجسس. مهمتي الوحيدة أوفرلك
-              وقتك: أفتحلك <strong className="text-[#F5B700]">مهمة واحدة بس (2 أو 12 دقيقة)</strong>{' '}
-              في التطبيق الصح بدل لخبطة الـ 5 تطبيقات.
+              أداة اختصار سريعة بتجمعلك الـ 5 مواد في زرار واحد:{' '}
+              <strong className="text-[#F5B700]">مهمة واحدة مركّزة (2 أو 12 دقيقة)</strong> تفتحلك
+              السؤال الصح فوراً عشان تخلص بأقل لخبطة ومجهود.
             </p>
           </section>
 
-          {/* Card 2: Exact 5-Line Father Brief Preview */}
+          {/* Card 2: Calm, Matter-of-Fact Privacy Preview */}
           <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-3" dir="rtl">
             <div className="flex items-center gap-2 text-[#38BDF8]">
               <Lock className="w-4 h-4 shrink-0" />
-              <h2 className="text-sm font-bold">اتفاقية الخصوصية (قبل ما تبدأ)</h2>
+              <h2 className="text-sm font-bold">كل حاجة هنا على جهازك أنت بس</h2>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              ده الكارت الوحيد (5 سطور) اللي ممكن يتبعت لبابا — <strong>أنت بتشوفه الأول</strong> وما
-              بيتبعش إلا لما أنت تضغط إرسال بنفسك. مفيش درجات أسئلة، مفيش أخطاء، ومفيش كلام خاص:
+              التطبيق شغال أوفلاين بالكامل وإجاباتك ودرجاتك خاصة بيك لوحدك. لو حبيت تبعت لبابا
+              ملخص سريع من 5 سطور في آخر اليوم، <strong>أنت اللي بتشوفه وتضغط إرسال بنفسك</strong>:
             </p>
             <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 text-xs text-slate-200 space-y-1 leading-relaxed">
               {brief.lines.map((line, i) => (
                 <div key={i}>{line}</div>
               ))}
             </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              بكل صراحة: بابا هو اللي عمل الكود، لكن النسخة دي مقفولة برمجياً بـ{' '}
-              <code className="text-emerald-400 font-mono-tabular">connect-src: none</code> (صفر
-              اتصال بالسيرفر) وتقدر تمسح كل بياناتك المحلية بزرار واحد في أي وقت.
-            </p>
           </section>
 
           {/* Card 3: 2 Quick Loadout Toggles (Zero personality test!) */}
@@ -245,13 +240,8 @@ export default function App() {
             onClick={() => updateState((s) => ({ ...s, onboarded: true }))}
             className="w-full min-h-[52px] rounded-xl bg-[#F5B700] hover:bg-amber-400 text-[#0B0F14] font-bold text-base shadow-lg shadow-amber-500/15 active:scale-[0.99] transition"
           >
-            تمام — ادخل على أول مهمة →
+            يلا نبدأ أول مهمة →
           </button>
-
-          {/* Permanent Egypt Human Lifelines */}
-          <p className="text-[11px] text-center text-slate-500 leading-relaxed" dir="rtl">
-            لأي طوارئ أو ضغط نفسي شديد في مصر: الإسعاف 123 · الدعم النفسي 16328 · نجدة الطفل 16000
-          </p>
         </div>
       </div>
     );
