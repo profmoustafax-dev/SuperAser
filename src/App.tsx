@@ -61,6 +61,7 @@ import {
   buildFatherBrief,
   buildFullCycleAnalysisReport,
   buildSanitizedSnapshot,
+  downloadTextFile,
   evaluatePivotGates,
   getTodaysDocPrompt,
   getWeeklySafeZone,
@@ -734,6 +735,7 @@ export default function App() {
         discoveryRounds: state.tier2.discovery.completedRounds.length,
       },
       manualCode,
+      kind === 'cycle_analysis' ? brief.plainText : undefined,
     );
     setSendingKind(null);
     if (res.ok) {
@@ -1853,37 +1855,57 @@ export default function App() {
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  يحتوي على مرآة الذات (`Possible Selves` و`WOOP`) + كارت الشراكة + جاهزية تركيا `/10` +
-                  تغطية الـ ٢٩٣ سؤال + **السجل الزمني السلوكي للتفاعلات** مقسّماً تلقائياً على تليجرام.
+                  يتبعت على تليجرام كـ <strong>ملف `.txt` جاهز</strong> (مع ملخص ٥ سطور تحت الملف)
+                  ويحتوي على مرآة الذات + جاهزية تركيا `/10` + تغطية الـ ٢٩٣ سؤال + **السجل السلوكي الكامل**
+                  + بيانات JSON منظمة عشان تبعته مباشرة للتحليل!
                 </p>
                 <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 text-[11px] text-slate-200 whitespace-pre-line leading-relaxed max-h-56 overflow-y-auto">
                   {fullAnalysisText}
                 </div>
-                <div className="grid grid-cols-2 gap-2" dir="ltr">
+                <div className="space-y-2" dir="ltr">
                   <button
                     type="button"
                     disabled={sendingKind !== null}
                     onClick={() => handleTelegramSend('cycle_analysis', fullAnalysisText)}
-                    className="min-h-[44px] rounded-xl bg-[#F5B700] text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full min-h-[46px] rounded-xl bg-[#F5B700] text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-1.5"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>{sendingKind === 'cycle_analysis' ? 'Sending...' : 'Send Full Log'}</span>
+                    <span>
+                      {sendingKind === 'cycle_analysis'
+                        ? 'Sending .txt...'
+                        : 'Send .txt Log to Telegram'}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(fullAnalysisText);
-                        flash('Full Behavioral Log copied!');
-                      } catch {
-                        flash('Copy failed');
-                      }
-                    }}
-                    className="min-h-[44px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Full Log</span>
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const code =
+                          state.sync.lastMsgCode || makeMsgCode(today, Math.max(1, state.sync.rev));
+                        downloadTextFile(`SuperAser_Log_${code}.txt`, fullAnalysisText);
+                        flash(`Downloaded SuperAser_Log_${code}.txt ✓`);
+                      }}
+                      className="min-h-[42px] rounded-xl bg-sky-500/20 border border-sky-500/50 text-sky-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download .txt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(fullAnalysisText);
+                          flash('Full Behavioral Log copied!');
+                        } catch {
+                          flash('Copy failed');
+                        }
+                      }}
+                      className="min-h-[42px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Log</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 

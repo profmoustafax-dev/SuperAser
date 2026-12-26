@@ -881,9 +881,9 @@ export function buildFullCycleAnalysisReport(
   const draftedQs = Object.entries(state.turkeyCamp.questionDrafts).filter(([, v]) => v.trim().length > 0);
   const behavioralInsights = summarizeBehavioralPatterns(state.behavioralLog, state);
   const recentLogLines = state.behavioralLog
-    .slice(-20)
+    .slice()
     .reverse()
-    .map((e) => `  [${e.day.slice(5)} ${e.time}] ${e.type}: ${e.detail}`);
+    .map((e) => `  [${e.day} ${e.time}] ${e.type}: ${e.detail}`);
 
   const mirror = state.innerMirror;
   const sections = [
@@ -947,14 +947,47 @@ export function buildFullCycleAnalysisReport(
     `  ✅ الجاهزة: ${readyDocs.length ? readyDocs.map((d) => d.titleAr).join(' | ') : 'لا يوجد بعد'}`,
     `  ⏳ المتبقية: ${pendingDocs.length ? pendingDocs.map((d) => d.titleAr).join(' | ') : 'اكتمل الملف ✓'}`,
     ``,
-    `📌 ٩) سجل التفاعلات السلوكية الزمني (آخر ${recentLogLines.length} حدث — Behavioral Log):`,
+    `📌 ٩) سجل التفاعلات السلوكية الزمني الكامل (${recentLogLines.length} حدث — Behavioral Log):`,
     ...(recentLogLines.length > 0 ? recentLogLines : ['  • لا توجد أحداث مسجلة بعد.']),
     ``,
     `📌 ١٠) إجابات الجولة الأولى بالتفصيل:`,
     ...r1Lines,
+    ``,
+    `━━━━━━━━━━━━━━━━━━`,
+    `=== STRUCTURED JSON SNAPSHOT (FOR AI CYCLE EVOLUTION) ===`,
+    JSON.stringify(
+      {
+        day: today,
+        rev: state.sync.rev,
+        lastMsgCode: state.sync.lastMsgCode,
+        turkeyBranch: state.tier2.turkeyBranch,
+        turkeyReadiness: turkeyReadiness.pillarScores,
+        discoveryRounds: state.tier2.discovery.completedRounds,
+        topInclinations: analysis.allInclinations.map((i) => ({ key: i.key, pct: i.pct })),
+        confidence: state.innerMirror.confidenceBySubject,
+        coverage,
+        docsReady: state.docsState.readyIds,
+        feedbackCounts: fbCounts,
+        totalEvents: state.behavioralLog.length,
+      },
+      null,
+      2,
+    ),
   ];
 
   return sections.join('\n');
+}
+
+export function downloadTextFile(filename: string, content: string): void {
+  const blob = new Blob(['\uFEFF' + content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 export function makeMsgCode(day: string, rev: number): string {
@@ -968,14 +1001,15 @@ export async function sendReportToBackend(
   text: string,
   meta?: Record<string, unknown>,
   msgCode?: string,
+  caption?: string,
 ): Promise<{ ok: boolean; msgCode?: string; delivered?: string; reason?: string; error?: string }> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 10000);
+  const timer = window.setTimeout(() => controller.abort(), 12000);
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/api/parent-brief`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, text, meta, msgCode }),
+      body: JSON.stringify({ kind, text, meta, msgCode, caption }),
       signal: controller.signal,
     });
     const data = await res.json().catch(() => ({}));
