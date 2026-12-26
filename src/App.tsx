@@ -12,6 +12,8 @@ import {
   Download,
   ExternalLink,
   FileCheck2,
+  FileText,
+  Flame,
   HelpCircle,
   Loader2,
   Lock,
@@ -55,6 +57,12 @@ import {
   todayCairo,
 } from './aser/triage';
 import {
+  getBootcampStatus,
+  getNextUnseenModelForSubject,
+  pickBootcampRound,
+  type OfficialModelSpec,
+} from './aser/bootcampEngine';
+import {
   ASER_REQUEST_CHIPS,
   ISTANBUL_INTEL_CARDS,
   appendBehavioralEvent,
@@ -80,9 +88,11 @@ import {
   type HubState,
   type InnerMirrorState,
   type MissionFeedbackRating,
+  type PdfExamAttempt,
   type TurkeyBranch,
   type TurkeyCampState,
 } from './aser/hubStore';
+import { ExamArenaModal } from './components/ExamArenaModal';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { InnerMirrorTab, type MirrorView } from './components/InnerMirrorTab';
 import { TurkeyCampTab, type CampView } from './components/TurkeyCampTab';
@@ -115,23 +125,23 @@ const CONTEXT_HELP: Record<
   { screenEn: string; titleEn: string; bullets: Array<{ label: string; color: string; text: string }> }
 > = {
   today: {
-    screenEn: 'Today',
-    titleEn: 'How to Use · Today',
+    screenEn: 'Today · Bootcamp',
+    titleEn: 'How to Use · Closed-Camp Bootcamp',
     bullets: [
       {
-        label: '1) Start 12-Min / 2-Min Quick Start:',
+        label: '1) هدف اليوم (٨ جولات + ٢ امتحان PDF):',
         color: 'text-[#F5B700]',
-        text: 'لو جاهز اضغط Start 12-Min Mission. ولو مكسل اضغط 2-Min Quick Start عشان تكسر الحاجز في دقيقتين بس!',
+        text: 'المعسكر المغلق شغّال ٧ أيام/أسبوع عشان تخلص الـ ٣٨٧ سؤال ٣ مرات قبل ١٤ يناير! كل جولة ١٢ دقيقة بس (و٣ دقايق راحة) — لا تتوقف بعد جولة واحدة.',
       },
       {
-        label: '2) Download All Audio:',
+        label: '2) Official PDF Exam Arena (امتحانين/يوم):',
+        color: 'text-emerald-300',
+        text: 'افتح الكراسة أو الـ PDF على الصفحات المحددة واضغط Start Exam. التايمر بيشتغل بوقت اللجنة الحقيقي وتجاوب بالكتابة أو الصوت 🎙️ والنظام بيضيف نقاط ضعفك تلقائياً في جولات بكرة!',
+      },
+      {
+        label: '3) Download All Audio + أوراق المنحة:',
         color: 'text-[#38BDF8]',
-        text: 'ضغطة واحدة تنزل الـ ١٢٩ تسجيل للـ ٥ مواد وتشتغل أوفلاين في كل التطبيقات تلقائياً.',
-      },
-      {
-        label: '3) كارت أوراق المنحة:',
-        color: 'text-[#22C55E]',
-        text: 'كل يوم سؤال على وثيقة من الـ ٨ — اضغط Ready ✓ أول ما تجهز أو Not Yet.',
+        text: 'ضغطة واحدة تنزّل الـ ١٢٩ تسجيل أوفلاين للـ ٥ مواد، وكارت يومي لمتابعة أوراق المنحة الـ ٨.',
       },
     ],
   },
@@ -337,6 +347,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpCenterOpen, setHelpCenterOpen] = useState(false);
+  const [examArenaOpen, setExamArenaOpen] = useState(false);
+  const [examArenaSpec, setExamArenaSpec] = useState<OfficialModelSpec | null>(null);
   const [allDocsOpen, setAllDocsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
@@ -405,8 +417,17 @@ export default function App() {
             `${latest.subjectId}:${latest.archetypeId} (${mins}m, attempts=${latest.attempts}, passes=${latest.passes}, hints=${latest.stalledCount})`,
             latest.subjectId,
           );
+          const resolvedKeys = new Set(
+            newlyIngested
+              .filter((e) => e.blocksCompleted > 0 || e.passes >= 2)
+              .map((e) => `${e.subjectId}:${e.archetypeId}`),
+          );
+          const remainingPriority = (withLog.bootcampPriorityQueue ?? []).filter(
+            (q) => !resolvedKeys.has(`${q.subjectId}:${q.archetypeId}`),
+          );
           const withRev: HubState = {
             ...withLog,
+            bootcampPriorityQueue: remainingPriority,
             sync: {
               ...withLog.sync,
               rev: nextRev,
@@ -483,18 +504,75 @@ export default function App() {
 
   const items = useMemo(() => buildAllItems(state.lastDayByItem), [state.lastDayByItem, state.events]);
   const sectors = useMemo(() => computeSectorSummaries(items, today), [items, today]);
-  const primaryDrop = useMemo(
-    () => pickNextDrop(items, today, state.lastSubject, state.blocksBySubject),
-    [items, today, state.lastSubject, state.blocksBySubject],
+  const bootcamp = useMemo(() => getBootcampStatus(state, coverage, today), [state, coverage, today]);
+  const primaryRec = useMemo(
+    () => pickBootcampRound(state, items, bootcamp, today),
+    [state, items, bootcamp, today],
   );
-  const altDrop = useMemo(
+  const altRec = useMemo(
     () =>
-      primaryDrop
-        ? pickNextDrop(items, today, state.lastSubject, state.blocksBySubject, primaryDrop.subject)
+      primaryRec
+        ? pickBootcampRound(state, items, bootcamp, today, primaryRec.item.subject)
         : null,
-    [items, today, state.lastSubject, state.blocksBySubject, primaryDrop],
+    [state, items, bootcamp, today, primaryRec],
   );
-  const activeDrop = swapped && altDrop ? altDrop : primaryDrop;
+  const activeRec = swapped && altRec ? altRec : primaryRec;
+  const primaryDrop = primaryRec?.item ?? pickNextDrop(items, today, state.lastSubject, state.blocksBySubject);
+  const altDrop = altRec?.item ?? null;
+  const activeDrop = activeRec?.item ?? primaryDrop;
+
+  const openExamArena = (spec?: OfficialModelSpec | null) => {
+    setExamArenaSpec(spec ?? bootcamp.assignedDailyExams.find((e) => !e.doneToday)?.spec ?? bootcamp.assignedDailyExams[0]?.spec ?? null);
+    setExamArenaOpen(true);
+  };
+
+  const handleExamStarted = (spec: OfficialModelSpec) => {
+    logEventOnly(
+      'EXAM_ARENA_START',
+      `${spec.subjectId} Model ${spec.modelNumber} (${spec.bookletPages}, ${spec.officialMinutes}m)`,
+      spec.subjectId,
+    );
+  };
+
+  const handleExamSubmitted = (attempt: PdfExamAttempt) => {
+    setState((prev) => {
+      const nextRev = prev.sync.rev + 1;
+      const mins = Math.max(1, Math.round(attempt.elapsedSeconds / 60));
+      const logged = appendBehavioralEvent(
+        prev,
+        'EXAM_ARENA_SUBMIT',
+        `${attempt.subjectId} Model ${attempt.modelNumber} (${mins}m/${attempt.officialMinutes}m, ~${attempt.estimatedScorePct}%, ${attempt.paceCode})`,
+        attempt.subjectId,
+      );
+      const existingQueue = logged.bootcampPriorityQueue ?? [];
+      const existingKeys = new Set(existingQueue.map((q) => `${q.subjectId}:${q.archetypeId}`));
+      const newQueueItems = attempt.recommendedArchetypes
+        .filter((archId) => !existingKeys.has(`${attempt.subjectId}:${archId}`))
+        .map((archId) => ({
+          subjectId: attempt.subjectId,
+          archetypeId: archId,
+          reason: `نقطة ضعف من امتحان ${SUBJECT_META[attempt.subjectId].nameAr} نموذج ${attempt.modelNumber}`,
+          addedDay: today,
+        }));
+
+      const next: HubState = {
+        ...logged,
+        activeDays: Array.from(new Set([...logged.activeDays, today])).sort(),
+        pdfExams: [...(logged.pdfExams ?? []), attempt].slice(-60),
+        bootcampPriorityQueue: [...newQueueItems, ...existingQueue].slice(0, 12),
+        sync: {
+          ...logged.sync,
+          rev: nextRev,
+          lastMsgCode: makeMsgCode(today, nextRev),
+          lastSyncStatus: 'pending',
+        },
+      };
+      saveHubState(next);
+      dispatchAutoSync(next, `EXAM-${attempt.subjectId.toUpperCase()}-M${attempt.modelNumber}`, true);
+      return next;
+    });
+    flash('Official PDF Exam saved & synced to Dad ✓');
+  };
 
   const safeZone = useMemo(() => getWeeklySafeZone(state.activeDays, today), [state.activeDays, today]);
   const analysis = useMemo(
@@ -1172,8 +1250,9 @@ export default function App() {
                 النسخة القادمة منك + خطة التنفيذ السريعة WOOP.
               </div>
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
-                <strong className="text-[#38BDF8]">2) Today &amp; Subjects:</strong> مهمة يومية (١٢ دقيقة أو
-                بداية سريعة دقيقتين) + عداد الـ ٢٩٣ سؤال + كل الصوتيات أوفلاين.
+                <strong className="text-[#38BDF8]">2) Bootcamp (Today &amp; Subjects):</strong> معسكر
+                الامتياز (٨ جولات × ١٢ دقيقة + ٢ امتحان PDF رسمي بوقت اللجنة يومياً) لتغطية ٣٨٧ سؤال
+                ٣ مرات قبل ١٤ يناير + كل الصوتيات أوفلاين.
               </div>
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
                 <strong className="text-[#22C55E]">3) Turkey 2027:</strong> حسم مخاوفك بالحقائق + خطة
@@ -1208,7 +1287,7 @@ export default function App() {
             onClick={() => updateState((s) => ({ ...s, onboarded: true }))}
             className="w-full min-h-[44px] rounded-xl bg-[#131A22] border border-[#24303F] text-slate-300 font-semibold text-xs"
           >
-            Go to Today&apos;s Mission
+            Enter Closed-Camp Bootcamp →
           </button>
         </div>
       </div>
@@ -1261,6 +1340,17 @@ export default function App() {
         screenLabel={activeHelp.screenEn}
         helpLog={state.helpLog}
         onAppendHelpEntry={handleAppendHelpEntry}
+      />
+
+      {/* Live Official PDF Exam Arena Modal (Timed MOE Booklet + Text & Voice Chat) */}
+      <ExamArenaModal
+        open={examArenaOpen}
+        onClose={() => setExamArenaOpen(false)}
+        initialSpec={examArenaSpec}
+        assignedDailyExams={bootcamp.assignedDailyExams}
+        pastExams={state.pdfExams ?? []}
+        onExamStarted={handleExamStarted}
+        onExamSubmitted={handleExamSubmitted}
       />
 
       {/* Context-Aware How to Use? Modal (Adapts to ALL 13 sub-screens!) */}
@@ -1427,35 +1517,166 @@ export default function App() {
                 </section>
               )}
 
-              {/* Weekly Progress Strip */}
-              <div
-                className="rounded-xl bg-[#131A22] border border-[#24303F] px-3.5 py-2.5 flex items-center justify-between"
+              {/* CLOSED-CAMP DISTINCTION BOOTCAMP COMMAND HUD (7/7 · 8 Rounds + 2 Official PDF Exams) */}
+              <section
+                className="rounded-2xl bg-[#131A22] border border-[#F5B700]/50 p-4 space-y-3"
                 dir="rtl"
               >
-                <span className="text-xs text-slate-300">
-                  أيام هذا الأسبوع: <strong className="text-[#22C55E]">{safeZone.activeCount}/5</strong> ·
-                  النماذج:{' '}
-                  <strong className="text-sky-300">
-                    {totalCoverageStats.seen}/{totalCoverageStats.total}
-                  </strong>
-                </span>
-                <div className="flex items-center gap-1" dir="ltr">
-                  {safeZone.last7.map((d) => (
-                    <span
-                      key={d.day}
-                      className={`w-2.5 h-2.5 rounded-sm border ${
-                        d.active
-                          ? 'bg-[#22C55E] border-[#22C55E]'
-                          : d.isToday
-                            ? 'bg-transparent border-[#F5B700]'
-                            : 'bg-[#0B0F14] border-[#24303F]'
-                      }`}
-                    />
-                  ))}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[#F5B700]">
+                    <Flame className="w-4 h-4 shrink-0" />
+                    <span className="text-xs font-extrabold">المعسكر المغلق لطريق الامتياز (٧/٧)</span>
+                  </div>
+                  <span
+                    className="font-mono-tabular text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200"
+                    dir="ltr"
+                  >
+                    {bootcamp.phaseLabelEn} · D{bootcamp.dayInPhase}/{bootcamp.totalPhaseDays}
+                  </span>
                 </div>
-              </div>
 
-              {/* Victory Banner + 5-Second Post-Mission Feedback */}
+                <div className="text-[11px] text-slate-300 leading-relaxed">
+                  {bootcamp.phaseTitleAr} · باقي{' '}
+                  <strong className="text-amber-300">{bootcamp.daysUntilExams} يوم</strong> على ١٤ يناير
+                </div>
+
+                {/* Progress Bar 1: Today's 8 Study Rounds */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-white">جولات المذاكرة اليوم (١٢ د/جولة)</span>
+                    <span
+                      className={`font-mono-tabular font-extrabold ${
+                        bootcamp.todayRoundsDone >= bootcamp.todayRoundsTarget
+                          ? 'text-emerald-400'
+                          : 'text-[#F5B700]'
+                      }`}
+                      dir="ltr"
+                    >
+                      {bootcamp.todayRoundsDone} / {bootcamp.todayRoundsTarget} Rounds
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full bg-[#0B0F14] overflow-hidden border border-[#24303F]">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        bootcamp.todayRoundsDone >= bootcamp.todayRoundsTarget
+                          ? 'bg-emerald-400'
+                          : 'bg-[#F5B700]'
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.round((bootcamp.todayRoundsDone / Math.max(1, bootcamp.todayRoundsTarget)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                  {/* Per-Subject Daily Quota Pills */}
+                  <div className="flex flex-wrap gap-1.5 pt-0.5" dir="ltr">
+                    {bootcamp.todaySubjectQuotas.map((q) => {
+                      const hit = q.done >= q.target;
+                      return (
+                        <span
+                          key={q.subjectId}
+                          className={`text-[10px] font-mono-tabular font-bold px-2 py-0.5 rounded-md border ${
+                            hit
+                              ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                              : 'bg-[#0B0F14] border-[#24303F] text-slate-300'
+                          }`}
+                        >
+                          {SUBJECT_META[q.subjectId].nameEn.split(' ')[0]} {q.done}/{q.target}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Progress Bar 2: Today's 2 Official Timed PDF Exams */}
+                <div className="space-y-2 border-t border-[#24303F] pt-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-white">امتحانات الـ PDF الرسمية بوقت اللجنة</span>
+                    <span
+                      className={`font-mono-tabular font-extrabold ${
+                        bootcamp.todayExamsDone >= bootcamp.todayExamsTarget
+                          ? 'text-emerald-400'
+                          : 'text-sky-300'
+                      }`}
+                      dir="ltr"
+                    >
+                      {bootcamp.todayExamsDone} / {bootcamp.todayExamsTarget} Exams
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {bootcamp.assignedDailyExams.map((slot) => (
+                      <div
+                        key={slot.slot}
+                        className={`rounded-xl px-3 py-2 border flex items-center justify-between gap-2 ${
+                          slot.doneToday
+                            ? 'bg-emerald-500/10 border-emerald-500/40'
+                            : 'bg-[#0B0F14] border-sky-500/35'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            امتحان {slot.slot}: {SUBJECT_META[slot.spec.subjectId].nameAr} · نموذج{' '}
+                            {slot.spec.modelNumber}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            الكراسة/PDF: <strong className="text-sky-300">{slot.spec.bookletPages}</strong> ·{' '}
+                            {slot.spec.officialMinutes} دقيقة
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openExamArena(slot.spec)}
+                          className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-extrabold shrink-0 ${
+                            slot.doneToday
+                              ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300'
+                              : 'bg-sky-500 hover:bg-sky-400 text-[#0B0F14]'
+                          }`}
+                          dir="ltr"
+                        >
+                          {slot.doneToday ? 'Done ✓' : 'Open Exam →'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Adaptive Catch-Up Alert */}
+                {bootcamp.isCatchUpActive && bootcamp.catchUpNoteAr && (
+                  <div className="rounded-xl bg-amber-500/15 border border-amber-500/45 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                    ⚡ {bootcamp.catchUpNoteAr}
+                  </div>
+                )}
+
+                {/* Triple-Pass Mastery Strip (1x / 2x / 3x+ across 387 MOE Questions) + 7/7 Week Pips */}
+                <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold">
+                    <span className="text-sky-300">١× مسح: {bootcamp.phase1Pct}%</span>
+                    <span className="text-purple-300">٢× تثبيت: {bootcamp.phase2Pct}%</span>
+                    <span className="text-emerald-300">٣× امتياز: {bootcamp.phase3Pct}%</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                    <span>
+                      الأسبوع: <strong className="text-[#22C55E]">{safeZone.activeCount}/7</strong> ·{' '}
+                      {bootcamp.totalSeen}/{bootcamp.totalQuestions} سؤال
+                    </span>
+                    <div className="flex items-center gap-1" dir="ltr">
+                      {safeZone.last7.map((d) => (
+                        <span
+                          key={d.day}
+                          className={`w-2.5 h-2.5 rounded-sm border ${
+                            d.active
+                              ? 'bg-[#22C55E] border-[#22C55E]'
+                              : d.isToday
+                                ? 'bg-transparent border-[#F5B700]'
+                                : 'bg-[#0B0F14] border-[#24303F]'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Victory Banner + 5-Second Post-Mission Feedback (Never Misleading "Done for Today"!) */}
               {recentDrop && (
                 <section
                   className="rounded-2xl bg-[#131A22] border border-[#22C55E]/70 p-4 space-y-3"
@@ -1463,11 +1684,13 @@ export default function App() {
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-[#22C55E]">
-                      <CheckCircle2 className="w-5 h-5" />
+                      <CheckCircle2 className="w-5 h-5 shrink-0" />
                       <span className="text-sm font-bold">
-                        {recentDrop.blocksCompleted > 0
-                          ? 'عاش! تم تسجيل مهمتك بنجاح'
-                          : 'تم حفظ تقدمك في الدرس'}
+                        {bootcamp.isDailyBootcampCleared
+                          ? 'بطل! خلّصت معسكر النهارده كامل (٨ جولات + ٢ امتحان) 🏆'
+                          : recentDrop.blocksCompleted > 0
+                            ? `عاش! جولة ${bootcamp.todayRoundsDone}/${bootcamp.todayRoundsTarget} اتسجّلت — خد ٣ د راحة وكمّل!`
+                            : 'تم حفظ تقدمك في الجولة'}
                       </span>
                     </div>
                     <button
@@ -1480,11 +1703,17 @@ export default function App() {
                   </div>
                   <p className="text-xs text-slate-200 leading-relaxed">
                     الدرس: <strong>{getLessonTitle(recentDrop.subjectId, recentDrop.archetypeId)}</strong>
+                    {!bootcamp.isDailyBootcampCleared && (
+                      <span className="block text-[11px] text-amber-300 mt-1">
+                        المتبقي اليوم: {Math.max(0, bootcamp.todayRoundsTarget - bootcamp.todayRoundsDone)}{' '}
+                        جولة + {Math.max(0, bootcamp.todayExamsTarget - bootcamp.todayExamsDone)} امتحان PDF.
+                      </span>
+                    )}
                   </p>
                   {!recentFeedbackSaved ? (
                     <div className="space-y-2 border-t border-[#24303F] pt-2.5">
                       <div className="text-xs font-bold text-amber-300">
-                        تقييم ٥ ثواني: إيه رأيك في جلسة النهارده عشان نضبط الجاية؟
+                        تقييم ٥ ثواني: إيه رأيك في الجولة دي عشان نضبط الجاية؟
                       </div>
                       <div className="grid grid-cols-2 gap-2" dir="ltr">
                         {(
@@ -1512,17 +1741,28 @@ export default function App() {
                 </section>
               )}
 
-              {/* Today's Mission Card (12-Min Standard + 2-Min Quick Start!) */}
+              {/* Next Bootcamp Round Card (Replaces Misleading "Today's Mission"!) */}
               {activeDrop ? (
                 <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#F5B700] bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg">
-                      Today&apos;s Mission
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#F5B700] bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg font-mono-tabular">
+                      {bootcamp.todayRoundsDone < bootcamp.todayRoundsTarget
+                        ? `Round ${bootcamp.todayRoundsDone + 1} of ${bootcamp.todayRoundsTarget} · 12m`
+                        : `Bonus Round #${bootcamp.todayRoundsDone + 1} · 12m`}
                     </span>
                     <span className="text-xs font-semibold text-slate-400">
                       Exam: {SUBJECT_META[activeDrop.subject].examLabel}
                     </span>
                   </div>
+
+                  {activeRec?.fromExamWeakness && activeRec.priorityReasonAr && (
+                    <div
+                      className="rounded-xl bg-rose-500/15 border border-rose-500/45 px-3 py-2 text-[11px] text-rose-200 font-semibold"
+                      dir="rtl"
+                    >
+                      🎯 أولوية علاج تلقائية: {activeRec.priorityReasonAr}
+                    </div>
+                  )}
 
                   <div dir="rtl" className="space-y-1.5">
                     <div className="text-xs font-semibold text-sky-300">
@@ -1545,11 +1785,11 @@ export default function App() {
                     dir="rtl"
                   >
                     <div className="text-[11px] font-bold text-slate-400">
-                      ٤ صفحات واضحة بالترتيب (أو ابدأ بنسخة الدقيقتين لو مكسل):
+                      جولة سريعة (١٢ دقيقة ← راحة ٣ دقايق ← الجولة الجاية):
                     </div>
                     <div>١) اسمع الشرح وبص على السبورة</div>
-                    <div>٢) حل أسئلة تدريب متنوعة بالتلميحات وشرح الصح والغلط</div>
-                    <div>٣) حل ٥ أسئلة زي النماذج الاسترشادية والنتيجة في الآخر</div>
+                    <div>٢) حل ٥ أسئلة تدريب متنوعة بالتلميحات وشرح الصح والغلط</div>
+                    <div>٣) حل ٥ أسئلة مطابقة للنماذج الاسترشادية والنتيجة في الآخر</div>
                   </div>
 
                   <button
@@ -1561,8 +1801,8 @@ export default function App() {
                   >
                     <span>
                       {state.ui.defaultBlockMin === 2
-                        ? 'Start 2-Min Quick Start'
-                        : 'Start 12-Min Mission'}
+                        ? `Start Round ${bootcamp.todayRoundsDone + 1} (2-Min)`
+                        : `Start Round ${bootcamp.todayRoundsDone + 1}/${bootcamp.todayRoundsTarget}`}
                     </span>
                     <ExternalLink className="w-4 h-4" />
                   </button>
@@ -1603,17 +1843,38 @@ export default function App() {
                       </button>
                     )}
                   </div>
+
+                  {/* Direct Secondary Launcher to Official PDF Exam Arena */}
+                  <button
+                    type="button"
+                    onClick={() => openExamArena()}
+                    className="w-full min-h-[44px] rounded-xl bg-sky-500/15 border border-sky-500/45 hover:border-sky-400 text-sky-200 text-xs font-extrabold flex items-center justify-center gap-2"
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>
+                      Open Official PDF Exam Arena ({bootcamp.todayExamsDone}/{bootcamp.todayExamsTarget} Today)
+                    </span>
+                  </button>
                 </section>
               ) : (
                 <section
-                  className="rounded-2xl bg-[#131A22] border border-[#22C55E]/40 p-5 text-center space-y-2"
+                  className="rounded-2xl bg-[#131A22] border border-[#22C55E]/40 p-5 text-center space-y-3"
                   dir="rtl"
                 >
                   <CheckCircle2 className="w-8 h-8 text-[#22C55E] mx-auto" />
-                  <h2 className="text-lg font-bold text-white">كل مهام النهارده خلصت!</h2>
-                  <p className="text-xs text-slate-400">
-                    تقدر ترتاح أو تختار أي مادة من تبويب Subjects.
-                  </p>
+                  <h2 className="text-lg font-bold text-white">
+                    {bootcamp.todayExamsDone >= bootcamp.todayExamsTarget
+                      ? 'بطل! معسكر النهارده مكتمل ١٠٠٪ 🏆'
+                      : 'خلصت الجولات — فاضل امتحانات الـ PDF الرسمية!'}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => openExamArena()}
+                    className="w-full min-h-[46px] rounded-xl bg-sky-500 text-[#0B0F14] font-extrabold text-xs"
+                    dir="ltr"
+                  >
+                    Open Official PDF Exam Arena →
+                  </button>
                 </section>
               )}
 
@@ -1698,7 +1959,9 @@ export default function App() {
               {/* Total Guiding Model Question Coverage Banner */}
               <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2.5">
                 <div className="flex items-center justify-between" dir="rtl">
-                  <h2 className="text-sm font-bold text-white">تغطية أسئلة النماذج الاسترشادية (٢٩٣)</h2>
+                  <h2 className="text-sm font-bold text-white">
+                    تغطية أسئلة النماذج الاسترشادية ({totalCoverageStats.total})
+                  </h2>
                   <span className="font-mono-tabular text-xs font-bold text-[#F5B700]">
                     {totalCoverageStats.seen} / {totalCoverageStats.total}
                   </span>
@@ -1773,15 +2036,26 @@ export default function App() {
                           يوم
                         </div>
                       </div>
-                      {bestItem && (
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => launchMission(sec.subject, bestItem.id, 12)}
-                          className="min-h-[42px] px-3.5 rounded-xl bg-[#F5B700] text-[#0B0F14] text-xs font-bold whitespace-nowrap"
+                          onClick={() =>
+                            openExamArena(getNextUnseenModelForSubject(sec.subject, state.pdfExams ?? []))
+                          }
+                          className="min-h-[42px] px-2.5 rounded-xl bg-sky-500/20 border border-sky-500/45 text-sky-200 text-[11px] font-bold whitespace-nowrap"
                         >
-                          Start Lesson →
+                          PDF Exam
                         </button>
-                      )}
+                        {bestItem && (
+                          <button
+                            type="button"
+                            onClick={() => launchMission(sec.subject, bestItem.id, 12)}
+                            className="min-h-[42px] px-3 rounded-xl bg-[#F5B700] text-[#0B0F14] text-xs font-bold whitespace-nowrap"
+                          >
+                            Start Lesson →
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Exact Question Coverage + Repetition Counters (2x / 3x+) */}

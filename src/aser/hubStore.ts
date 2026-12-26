@@ -18,14 +18,42 @@ export type MissionFeedbackRating = 'just_right' | 'too_heavy' | 'too_easy' | 'c
 export const BACKEND_BASE_URL = 'https://cinderella-science.vercel.app';
 export const QCOVERAGE_KEY = 'aser.qcoverage.v1';
 
-// Verified exact Guiding Model question counts across all 5 study apps (293 total)
+// Verified exact post-Wave-2 Guiding Model question counts across all 5 study apps (387 total)
 export const SUBJECT_QUESTION_TOTALS: Record<SubjectId, number> = {
-  arabic: 54,
-  social: 48,
-  english: 54,
-  math: 65,
-  science: 72,
+  arabic: 72,
+  social: 62,
+  english: 73,
+  math: 88,
+  science: 92,
 };
+
+export interface PdfExamAttempt {
+  id: string;
+  day: string;
+  time: string;
+  subjectId: SubjectId;
+  modelNumber: number;
+  bookletPages: string;
+  officialMinutes: number;
+  elapsedSeconds: number;
+  paceCode: 'rushed_blank' | 'rushed_partial' | 'fast_confident' | 'solid_simulation';
+  paceVerdictAr: string;
+  estimatedScorePct: number;
+  strengthsAr: string[];
+  weaknessesAr: string[];
+  recommendedArchetypes: string[];
+  coachFeedbackAr: string;
+  parentSummaryAr: string;
+  transcript: Array<{ role: 'user' | 'assistant'; text: string; time: string; viaVoice?: boolean }>;
+  engine: string;
+}
+
+export interface BootcampPriorityItem {
+  subjectId: SubjectId;
+  archetypeId: string;
+  reason: string;
+  addedDay: string;
+}
 
 export interface SubjectCoverage {
   total: number;
@@ -90,7 +118,9 @@ export type BehavioralEventType =
   | 'DOC_READY'
   | 'DOC_NOT_YET'
   | 'AUDIO_DOWNLOAD'
-  | 'HELP_CHAT';
+  | 'HELP_CHAT'
+  | 'EXAM_ARENA_START'
+  | 'EXAM_ARENA_SUBMIT';
 
 export interface BehavioralEvent {
   ts: string; // ISO
@@ -156,6 +186,8 @@ export interface HubState {
   turkeyCamp: TurkeyCampState;
   behavioralLog: BehavioralEvent[];
   helpLog: HelpLogEntry[];
+  pdfExams: PdfExamAttempt[];
+  bootcampPriorityQueue: BootcampPriorityItem[];
   dismissedGateIds: string[];
   sync: {
     rev: number;
@@ -342,6 +374,8 @@ function defaultState(): HubState {
     },
     behavioralLog: [],
     helpLog: [],
+    pdfExams: [],
+    bootcampPriorityQueue: [],
     dismissedGateIds: [],
     sync: {
       rev: 0,
@@ -413,6 +447,10 @@ export function loadHubState(): HubState {
       },
       behavioralLog: Array.isArray(parsed.behavioralLog) ? parsed.behavioralLog : [],
       helpLog: Array.isArray(parsed.helpLog) ? parsed.helpLog : [],
+      pdfExams: Array.isArray(parsed.pdfExams) ? parsed.pdfExams : [],
+      bootcampPriorityQueue: Array.isArray(parsed.bootcampPriorityQueue)
+        ? parsed.bootcampPriorityQueue
+        : [],
       dismissedGateIds: Array.isArray(parsed.dismissedGateIds) ? parsed.dismissedGateIds : [],
       sync: {
         rev: typeof parsed.sync?.rev === 'number' ? parsed.sync.rev : 0,
@@ -808,7 +846,11 @@ export function buildFatherBrief(
   plainText: string;
 } {
   const todayEvents = state.events.filter((e) => e.day === today);
-  const verifiedBlocks = todayEvents.reduce((acc, e) => acc + e.blocksCompleted, 0);
+  const verifiedBlocks = todayEvents.reduce(
+    (acc, e) => acc + (e.blocksCompleted > 0 ? e.blocksCompleted : e.attempts >= 3 ? 1 : 0),
+    0,
+  );
+  const todayPdfExams = (state.pdfExams ?? []).filter((e) => e.day === today);
   const subjects = Array.from(new Set(todayEvents.filter((e) => e.attempts > 0).map((e) => e.subjectId)));
 
   const totalQuestions = Object.values(coverage).reduce((acc, c) => acc + c.total, 0);
@@ -817,14 +859,18 @@ export function buildFatherBrief(
   const readyDocs = state.docsState.readyIds.length;
 
   const rhythm: 'rest' | 'light' | 'solid' =
-    verifiedBlocks >= 2 ? 'solid' : verifiedBlocks === 1 ? 'light' : 'rest';
+    verifiedBlocks >= 6 || (verifiedBlocks >= 4 && todayPdfExams.length >= 1)
+      ? 'solid'
+      : verifiedBlocks >= 1 || todayPdfExams.length >= 1
+        ? 'light'
+        : 'rest';
 
   const rhythmLabel =
-    rhythm === 'solid'
-      ? `منتظم (${verifiedBlocks} مهمة مكتملة)`
-      : rhythm === 'light'
-        ? 'بداية ذكية (مهمة واحدة مكتملة)'
-        : 'يوم راحة / إعادة شحن';
+    verifiedBlocks >= 8 && todayPdfExams.length >= 2
+      ? `معسكر مكتمل 🏆 (${verifiedBlocks}/8 جولة + ${todayPdfExams.length}/2 امتحان PDF)`
+      : verifiedBlocks > 0 || todayPdfExams.length > 0
+        ? `قيد التنفيذ (${verifiedBlocks}/8 جولة + ${todayPdfExams.length}/2 امتحان PDF)`
+        : 'لم يبدأ جولات المعسكر بعد (0/8 جولة + 0/2 امتحان)';
 
   const subjectLine =
     subjects.length > 0
@@ -836,7 +882,7 @@ export function buildFatherBrief(
   const cuePair = FATHER_CUES[rhythm][dayNum % FATHER_CUES[rhythm].length];
 
   const lines: [string, string, string, string, string] = [
-    `1) الإيقاع: ${rhythmLabel} · النماذج: ${totalSeen}/${totalQuestions} سؤال (صح ${totalCorrect})`,
+    `1) المعسكر المغلق: ${rhythmLabel} · النماذج: ${totalSeen}/${totalQuestions} سؤال (صح ${totalCorrect})`,
     `2) المواد: ${subjectLine} · أوراق المنحة الجاهزة: ${readyDocs}/${TDV_DOCUMENTS.length}`,
     `3) طلب آسر الليلة: ${reqObj.briefLine}`,
     `4) اعمل الليلة (DO): ${cuePair.doAr}`,
@@ -918,6 +964,40 @@ export function buildFullCycleAnalysisReport(
     .reverse()
     .map((e) => `  [${e.day} ${e.time}] ${e.type}: ${e.detail}`);
 
+  const pdfExams = state.pdfExams ?? [];
+  const todayEventsAll = state.events.filter((e) => e.day === today);
+  const todayRoundsDone = todayEventsAll.reduce(
+    (acc, e) => acc + (e.blocksCompleted > 0 ? e.blocksCompleted : e.attempts >= 3 ? 1 : 0),
+    0,
+  );
+  const todayExamsDone = pdfExams.filter((e) => e.day === today).length;
+  const totalRep2Plus = totalRep2x + totalRep3x;
+  const p2Pct = Math.round((totalRep2Plus / Math.max(1, totalQuestions)) * 100);
+  const p3Pct = Math.round((totalRep3x / Math.max(1, totalQuestions)) * 100);
+  const examLogLines =
+    pdfExams.length > 0
+      ? pdfExams
+          .slice(-8)
+          .reverse()
+          .flatMap((ex) => {
+            const mins = Math.max(1, Math.round(ex.elapsedSeconds / 60));
+            const weakStr = ex.weaknessesAr.length ? ex.weaknessesAr.join(' | ') : 'لا توجد نقاط حرجة';
+            const recStr = ex.recommendedArchetypes.length ? ex.recommendedArchetypes.join(', ') : 'لا يوجد';
+            const userLines = ex.transcript
+              .filter((m) => m.role === 'user')
+              .map((m) => `       - [${m.time}${m.viaVoice ? '/VOICE' : ''}] ${m.text.slice(0, 140)}`);
+            return [
+              `  • [${ex.day} ${ex.time}] ${SUBJECT_META[ex.subjectId].nameAr} — نموذج ${ex.modelNumber} (${ex.bookletPages})`,
+              `     ↳ الزمن: ${mins} دقيقة من ${ex.officialMinutes} د · التقييم التقديري: ~${ex.estimatedScorePct}%`,
+              `     ↳ تشخيص الانضباط: ${ex.paceVerdictAr}`,
+              `     ↳ ملخص الوالد: ${ex.parentSummaryAr}`,
+              `     ↳ نقاط الضعف / المتروك: ${weakStr}`,
+              `     ↳ دروس أضيفت تلقائياً لقائمة أولوية المعسكر: ${recStr}`,
+              ...(userLines.length > 0 ? [`     ↳ نص إجابات آسر:`, ...userLines.slice(0, 8)] : []),
+            ];
+          })
+      : ['  • لم يُسلم آسر أي امتحان PDF كامل بعد (الهدف اليومي: 2 امتحان كامل بوقت اللجنة).'];
+
   const brief = buildFatherBrief(state, today, coverage);
   const mirror = state.innerMirror;
   const sections = [
@@ -925,6 +1005,18 @@ export function buildFullCycleAnalysisReport(
     `━━━━━━━━━━━━━━━━━━`,
     `📌 ٠) ملخص اليوم السريع (٥ سطور):`,
     ...brief.lines.map((l) => `  ${l}`),
+    ``,
+    `📌 ٠-ب) حالة المعسكر المغلق لطريق الامتياز (٧ أيام/أسبوع):`,
+    `  • جولات اليوم: ${todayRoundsDone}/8 جولة (١٢ دقيقة لكل جولة) | الامتحانات الكاملة اليوم: ${todayExamsDone}/2 امتحان PDF`,
+    `  • التقدم الثلاثي (387 سؤال): الجولة ١× = ${totalPct}% | الجولة ٢× = ${p2Pct}% | الجولة ٣×+ = ${p3Pct}%`,
+    `  • قائمة أولويات الضعف المحقونة تلقائياً من الامتحانات (${(state.bootcampPriorityQueue ?? []).length}): ${
+      (state.bootcampPriorityQueue ?? []).length > 0
+        ? (state.bootcampPriorityQueue ?? []).map((q) => `${q.subjectId}:${q.archetypeId}`).join(' · ')
+        : 'لا يوجد حالياً'
+    }`,
+    ``,
+    `📌 ٠-ج) سجل امتحانات الـ PDF الرسمية بوقت اللجنة (Exam Arena · إجمالي ${pdfExams.length}):`,
+    ...examLogLines,
     ``,
     `📌 ١) خريطة ميول آسر الكاملة (٦ محاور · الجولات ${analysis.completedRoundsCount}/4):`,
     ...allInclLines,
@@ -1017,6 +1109,8 @@ export function buildFullCycleAnalysisReport(
         docsReady: state.docsState.readyIds,
         feedbackCounts: fbCounts,
         helpLogCount: state.helpLog.length,
+        pdfExamsCount: (state.pdfExams ?? []).length,
+        bootcampPriorityQueue: state.bootcampPriorityQueue ?? [],
         totalEvents: state.behavioralLog.length,
       },
       null,
