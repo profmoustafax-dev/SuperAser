@@ -7,6 +7,7 @@ import {
   type DiscoveryResponses,
   type ScholarshipDocItem,
 } from './discoveryEngine';
+import { TURKEY_25_QUESTIONS, TURKEY_5_PILLARS } from './turkeyCampData';
 import { LESSON_TITLES } from './lessonTitles';
 import { SUBJECT_META, daysBetween, todayCairo } from './triage';
 
@@ -57,6 +58,68 @@ export interface Hypothesis {
   cooldownUntil?: string;
 }
 
+export type BehavioralEventType =
+  | 'SESSION_OPEN'
+  | 'TAB_VISIT'
+  | 'MISSION_LAUNCH'
+  | 'SUBJECT_SWAP'
+  | 'MISSION_DONE'
+  | 'MISSION_EARLY_EXIT'
+  | 'FEEDBACK_RATED'
+  | 'DISCOVERY_SAVED'
+  | 'INNER_MIRROR_SAVED'
+  | 'CONFIDENCE_UPDATED'
+  | 'TURKEY_CARD_SKIP'
+  | 'TURKEY_FEAR_OPEN'
+  | 'TURKEY_Q_DRAFT'
+  | 'TURKEY_PILLAR_SET'
+  | 'PLAN_B_VIEW'
+  | 'DOC_READY'
+  | 'DOC_NOT_YET'
+  | 'AUDIO_DOWNLOAD';
+
+export interface BehavioralEvent {
+  ts: string; // ISO
+  day: string; // YYYY-MM-DD Cairo
+  time: string; // HH:MM Cairo
+  type: BehavioralEventType;
+  detail: string;
+  subjectId?: SubjectId;
+}
+
+export interface InnerMirrorState {
+  hopedSelfAr: string;
+  fearedSelfAr: string;
+  selfUtilityBridgeAr: string;
+  woopIfAr: string;
+  woopObstacleAr: string;
+  woopThenAr: string;
+  confidenceBySubject: Partial<Record<SubjectId, number>>;
+  confidenceHistory: Array<{ day: string; subjectId: SubjectId; score: number }>;
+  motivationType: 'autonomy' | 'goal' | 'pride' | 'pressure' | '';
+  howToHelpMe: {
+    helpsAr: string[];
+    blocksAr: string[];
+    customNoteAr: string;
+  };
+}
+
+export interface TurkeyCampState {
+  pillarScores: Record<'file' | 'quran' | 'knowledge' | 'awareness' | 'voice', 0 | 1 | 2>;
+  questionDrafts: Record<string, string>;
+  completedWeeks: number[];
+  graduateQuestions: string[];
+}
+
+export interface PivotGateProposal {
+  id: string;
+  gateLabel: string;
+  titleAr: string;
+  reasonAr: string;
+  actionLabelEn: string;
+  applyKey: 'default_2min' | 'calm_tone' | 'consolidation_mode';
+}
+
 export interface HubState {
   schemaVersion: '1.0.0';
   onboarded: boolean;
@@ -75,6 +138,10 @@ export interface HubState {
   briefSentDays: string[];
   docsState: DocsChecklistState;
   feedbackHistory: MissionFeedbackEntry[];
+  innerMirror: InnerMirrorState;
+  turkeyCamp: TurkeyCampState;
+  behavioralLog: BehavioralEvent[];
+  dismissedGateIds: string[];
   sync: {
     rev: number;
     lastSyncedRev: number;
@@ -230,6 +297,36 @@ function defaultState(): HubState {
       deferredToday: {},
     },
     feedbackHistory: [],
+    innerMirror: {
+      hopedSelfAr: '',
+      fearedSelfAr: '',
+      selfUtilityBridgeAr: '',
+      woopIfAr: '',
+      woopObstacleAr: '',
+      woopThenAr: '',
+      confidenceBySubject: {},
+      confidenceHistory: [],
+      motivationType: '',
+      howToHelpMe: {
+        helpsAr: [],
+        blocksAr: [],
+        customNoteAr: '',
+      },
+    },
+    turkeyCamp: {
+      pillarScores: {
+        file: 0,
+        quran: 0,
+        knowledge: 0,
+        awareness: 0,
+        voice: 0,
+      },
+      questionDrafts: {},
+      completedWeeks: [],
+      graduateQuestions: [],
+    },
+    behavioralLog: [],
+    dismissedGateIds: [],
     sync: {
       rev: 0,
       lastSyncedRev: 0,
@@ -268,6 +365,38 @@ export function loadHubState(): HubState {
         deferredToday: parsed.docsState?.deferredToday ?? {},
       },
       feedbackHistory: Array.isArray(parsed.feedbackHistory) ? parsed.feedbackHistory : [],
+      innerMirror: {
+        ...base.innerMirror,
+        ...(parsed.innerMirror ?? {}),
+        confidenceBySubject: { ...(parsed.innerMirror?.confidenceBySubject ?? {}) },
+        confidenceHistory: Array.isArray(parsed.innerMirror?.confidenceHistory)
+          ? parsed.innerMirror.confidenceHistory
+          : [],
+        howToHelpMe: {
+          helpsAr: Array.isArray(parsed.innerMirror?.howToHelpMe?.helpsAr)
+            ? parsed.innerMirror.howToHelpMe.helpsAr
+            : [],
+          blocksAr: Array.isArray(parsed.innerMirror?.howToHelpMe?.blocksAr)
+            ? parsed.innerMirror.howToHelpMe.blocksAr
+            : [],
+          customNoteAr: parsed.innerMirror?.howToHelpMe?.customNoteAr ?? '',
+        },
+      },
+      turkeyCamp: {
+        pillarScores: {
+          ...base.turkeyCamp.pillarScores,
+          ...(parsed.turkeyCamp?.pillarScores ?? {}),
+        },
+        questionDrafts: { ...(parsed.turkeyCamp?.questionDrafts ?? {}) },
+        completedWeeks: Array.isArray(parsed.turkeyCamp?.completedWeeks)
+          ? parsed.turkeyCamp.completedWeeks
+          : [],
+        graduateQuestions: Array.isArray(parsed.turkeyCamp?.graduateQuestions)
+          ? parsed.turkeyCamp.graduateQuestions
+          : [],
+      },
+      behavioralLog: Array.isArray(parsed.behavioralLog) ? parsed.behavioralLog : [],
+      dismissedGateIds: Array.isArray(parsed.dismissedGateIds) ? parsed.dismissedGateIds : [],
       sync: {
         rev: typeof parsed.sync?.rev === 'number' ? parsed.sync.rev : 0,
         lastSyncedRev: typeof parsed.sync?.lastSyncedRev === 'number' ? parsed.sync.lastSyncedRev : 0,
@@ -294,6 +423,163 @@ export function loadHubState(): HubState {
 
 export function saveHubState(state: HubState): void {
   localStorage.setItem(HUB_STATE_KEY, JSON.stringify(state));
+}
+
+export function timeNowCairo(): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Cairo',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(11, 16);
+  }
+}
+
+export function appendBehavioralEvent(
+  state: HubState,
+  type: BehavioralEventType,
+  detail: string,
+  subjectId?: SubjectId,
+): HubState {
+  const entry: BehavioralEvent = {
+    ts: new Date().toISOString(),
+    day: todayCairo(),
+    time: timeNowCairo(),
+    type,
+    detail,
+    ...(subjectId ? { subjectId } : {}),
+  };
+  const nextLog = [...state.behavioralLog, entry].slice(-120);
+  return { ...state, behavioralLog: nextLog };
+}
+
+/** Auto-compute Turkey File Pillar (0..2) from real Docs Ready count + total 5-Pillar Readiness /10. */
+export function computeTurkeyReadiness(state: HubState): {
+  fileScore: 0 | 1 | 2;
+  totalScore: number;
+  maxScore: 10;
+  pillarScores: Record<'file' | 'quran' | 'knowledge' | 'awareness' | 'voice', 0 | 1 | 2>;
+} {
+  const ready = state.docsState.readyIds.length;
+  const fileScore: 0 | 1 | 2 = ready >= 8 ? 2 : ready >= 4 ? 1 : 0;
+  const pillarScores = {
+    ...state.turkeyCamp.pillarScores,
+    file: fileScore,
+  };
+  const totalScore =
+    pillarScores.file +
+    pillarScores.quran +
+    pillarScores.knowledge +
+    pillarScores.awareness +
+    pillarScores.voice;
+  return { fileScore, totalScore, maxScore: 10, pillarScores };
+}
+
+/** Stage-2 Living Adaptive Pivot Gates (Day 3 / Day 7 / Day 14) with 1-tap Member-Check. */
+export function evaluatePivotGates(state: HubState, today: string): PivotGateProposal | null {
+  const dismissed = new Set(state.dismissedGateIds);
+  const daysSince = Math.max(0, daysBetween(state.firstLaunchDay, today));
+  const completedCount = state.events.filter((e) => e.blocksCompleted > 0).length;
+  const earlyExits = state.events.filter((e) => e.exit === 'early' && e.durationSec < 180).length;
+
+  if (daysSince >= 2 && (completedCount < 2 || earlyExits >= 2) && state.ui.defaultBlockMin !== 2 && !dismissed.has('gate_day3_2min')) {
+    return {
+      id: 'gate_day3_2min',
+      gateLabel: 'Day 3 Adaptive Gate',
+      titleAr: 'نخلّي البداية السريعة (دقيقتين) هي الافتراضية؟',
+      reasonAr: 'لاحظنا إن الدخول لدرس ١٢ دقيقة كان تقيل شوية في البداية — البداية السريعة دقيقتين بتكسر الحاجز فوراً.',
+      actionLabelEn: 'Spot On · Use 2-Min Start',
+      applyKey: 'default_2min',
+    };
+  }
+
+  const mathSciEvents = state.events.filter((e) => e.subjectId === 'math' || e.subjectId === 'science');
+  const mathSciStalls = mathSciEvents.filter((e) => e.stalledCount > 0).length;
+  if (
+    daysSince >= 6 &&
+    mathSciEvents.length >= 3 &&
+    mathSciStalls / mathSciEvents.length >= 0.4 &&
+    state.ui.tone !== 'calm' &&
+    !dismissed.has('gate_day7_calm')
+  ) {
+    return {
+      id: 'gate_day7_calm',
+      gateLabel: 'Day 7 Adaptive Gate',
+      titleAr: 'نفعل الشرح الهادي والجسر العربي في Math وScience؟',
+      reasonAr: 'استخدمت التلميحات في أكتر من ٤٠٪ من جلسات Math وScience — الشرح الهادي خطوة بخطوة هيسهّل عليك الدرجات.',
+      actionLabelEn: 'Spot On · Calm Mode',
+      applyKey: 'calm_tone',
+    };
+  }
+
+  if (today >= '2027-01-09' && !dismissed.has('gate_day14_consolidate')) {
+    return {
+      id: 'gate_day14_consolidate',
+      gateLabel: 'Day 14 Exam Sprint Gate',
+      titleAr: 'وقت تثبيت الدروس الصفراء والخضراء قبل الامتحانات!',
+      reasonAr: 'فاضل أسبوع على أول امتحان — الأولوية دلوقتي نعيد مراجعة الدروس اللي بدأتها بعد ٤٨ ساعة عشان تثبت في الامتحان.',
+      actionLabelEn: 'Got It',
+      applyKey: 'consolidation_mode',
+    };
+  }
+  return null;
+}
+
+/** Synthesize real behavioral insights from Aser's interaction log (Behavior outranks self-report!). */
+export function summarizeBehavioralPatterns(log: BehavioralEvent[], state: HubState): string[] {
+  if (log.length === 0) {
+    return ['  • لم يُسجل نشاط سلوكي كافٍ بعد — ستظهر الأنماط السلوكية تلقائياً مع أول تفاعل.'];
+  }
+
+  const hours = log.map((e) => Number(e.time.slice(0, 2))).filter((h) => !Number.isNaN(h));
+  const buckets = { صباحاً: 0, عصراً: 0, مساءً: 0, ليلاً: 0 };
+  for (const h of hours) {
+    if (h >= 6 && h < 12) buckets['صباحاً'] += 1;
+    else if (h >= 12 && h < 17) buckets['عصراً'] += 1;
+    else if (h >= 17 && h < 22) buckets['مساءً'] += 1;
+    else buckets['ليلاً'] += 1;
+  }
+  const topWindow = Object.entries(buckets).sort((a, b) => b[1] - a[1])[0];
+
+  const swaps = log.filter((e) => e.type === 'SUBJECT_SWAP');
+  const launches = log.filter((e) => e.type === 'MISSION_LAUNCH');
+  const quickLaunches = launches.filter((e) => e.detail.includes('2m')).length;
+  const turkeyEngagements = log.filter(
+    (e) => e.type === 'TURKEY_FEAR_OPEN' || e.type === 'TURKEY_Q_DRAFT' || e.type === 'TURKEY_PILLAR_SET',
+  ).length;
+  const turkeySkips = log.filter((e) => e.type === 'TURKEY_CARD_SKIP').length;
+  const planBViews = log.filter((e) => e.type === 'PLAN_B_VIEW').length;
+
+  const tabVisits: Record<string, number> = {};
+  for (const e of log.filter((x) => x.type === 'TAB_VISIT')) {
+    tabVisits[e.detail] = (tabVisits[e.detail] ?? 0) + 1;
+  }
+  const topTab = Object.entries(tabVisits).sort((a, b) => b[1] - a[1])[0];
+
+  const lines: string[] = [
+    `  • وقت النشاط المفضل لآسر: ${topWindow[0]} (${topWindow[1]} تفاعل) — أفضل توقيت لتشجيعه بصمت بدون ضغط.`,
+    `  • عدد مرات بدء المهام: ${launches.length} (منها ${quickLaunches} بداية سريعة دقيقتين) · مرات تبديل المادة (Swap): ${swaps.length}.`,
+    `  • تفاعله مع ملف منحة تركيا: ${turkeyEngagements} تفاعل إيجابي (قراءة/مسودة/تقييم) مقابل ${turkeySkips} تخطي · زيارات الخطة البديلة Plan B: ${planBViews}.`,
+  ];
+
+  if (topTab) {
+    lines.push(`  • أكتر شاشة قضى فيها وقتاً: ${topTab[0]} (${topTab[1]} زيارة).`);
+  }
+  if (swaps.length > 0) {
+    lines.push(`  • آخر تبديلات المواد (إشارة تفضيل/تجنّب): ${swaps.slice(-3).map((s) => s.detail).join(' | ')}.`);
+  }
+  if (Object.keys(state.innerMirror.confidenceBySubject).length > 0) {
+    const confStr = (['arabic', 'social', 'english', 'math', 'science'] as SubjectId[])
+      .filter((s) => typeof state.innerMirror.confidenceBySubject[s] === 'number')
+      .map((s) => `${SUBJECT_META[s].nameEn}=${state.innerMirror.confidenceBySubject[s]}/10`)
+      .join(' · ');
+    lines.push(`  • مقياس ثقة آسر الذاتية (0–10): ${confStr}`);
+  }
+
+  return lines;
 }
 
 /** Read real per-subject Guiding Model question coverage from shared same-origin localStorage. */
@@ -591,42 +877,80 @@ export function buildFullCycleAnalysisReport(
     state.events.reduce((acc, e) => acc + (e.durationSec || 0), 0) / 60,
   );
 
+  const turkeyReadiness = computeTurkeyReadiness(state);
+  const draftedQs = Object.entries(state.turkeyCamp.questionDrafts).filter(([, v]) => v.trim().length > 0);
+  const behavioralInsights = summarizeBehavioralPatterns(state.behavioralLog, state);
+  const recentLogLines = state.behavioralLog
+    .slice(-20)
+    .reverse()
+    .map((e) => `  [${e.day.slice(5)} ${e.time}] ${e.type}: ${e.detail}`);
+
+  const mirror = state.innerMirror;
   const sections = [
-    `🧭 SUPER ASER — التقرير التحليلي التفصيلي للدورة التكيفية (${today})`,
+    `🧭 SUPER ASER — التقرير السلوكي والتحليلي الشامل (${today})`,
     `━━━━━━━━━━━━━━━━━━`,
     `📌 ١) خريطة ميول آسر الكاملة (٦ محاور · الجولات ${analysis.completedRoundsCount}/4):`,
     ...allInclLines,
     ``,
-    `📌 ٢) القيم والأهداف وعائق المذاكرة الحقيقي:`,
+    `📌 ٢) مرآة الذات وبوصلة الأهداف (بكلمات آسر نفسه):`,
+    `  • النسخة اللي عايز يوصلها (Possible Self +): ${mirror.hopedSelfAr || 'لم يكتبها بعد'}`,
+    `  • النسخة اللي خايف منها (Possible Self -): ${mirror.fearedSelfAr || 'لم يكتبها بعد'}`,
+    `  • جسر المذاكرة بهدفه بكلامه: ${mirror.selfUtilityBridgeAr || 'لم يكتبه بعد'}`,
+    `  • خطة التنفيذ (WOOP If-Then): ${
+      mirror.woopIfAr && mirror.woopThenAr
+        ? `لو (${mirror.woopIfAr}) ← هعمل (${mirror.woopThenAr})`
+        : 'لم تُبنَ بعد'
+    }`,
+    `  • هدف آسر (٣–٥ سنوات): ${analysis.statedGoalAr} · إنجاز ٢٠٢٧: ${analysis.win2027Ar}`,
     `  • أهم القيم: ${analysis.topValuesAr.length ? analysis.topValuesAr.join(' · ') : 'لم تُحدد بعد'}`,
     `  • أسلوب التشجيع المفضل: ${analysis.preferredStyleAr}`,
-    `  • هدف آسر (٣–٥ سنوات): ${analysis.statedGoalAr}`,
-    `  • الإنجاز اللي هيفخر بيه في ٢٠٢٧: ${analysis.win2027Ar}`,
-    `  • أكبر عائق بيخليه يأجل المذاكرة: ${analysis.mainBlockerAr}`,
+    `  • أكبر عائق للمذاكرة: ${analysis.mainBlockerAr}`,
     ``,
-    `📌 ٣) ملف منحة تركيا ٢٠٢٧ (بصراحة آسر):`,
+    `📌 ٣) كارت الشراكة مع بابا (How to Help Me — باختيار آسر):`,
+    `  ✅ أكتر حاجة تساعده منك: ${
+      mirror.howToHelpMe.helpsAr.length ? mirror.howToHelpMe.helpsAr.join(' · ') : analysis.fatherDirectiveDoAr
+    }`,
+    `  ⛔ أكتر حاجة بتقفّله: ${
+      mirror.howToHelpMe.blocksAr.length ? mirror.howToHelpMe.blocksAr.join(' · ') : analysis.fatherDirectiveStopAr
+    }`,
+    ...(mirror.howToHelpMe.customNoteAr ? [`  💬 رسالة خاصة من آسر لبابا: ${mirror.howToHelpMe.customNoteAr}`] : []),
+    ``,
+    `📌 ٤) ملف ومعسكر منحة تركيا ٢٠٢٧ (الجاهزية: ${turkeyReadiness.totalScore}/10 · الهدف ≥ 8/10):`,
     `  • الموقف الحالي: ${stanceLabels[state.tier2.turkeyBranch]}`,
-    `  • ما يشدّه في المنحة: ${analysis.turkeyAttractionAr.length ? analysis.turkeyAttractionAr.join(' · ') : 'لم يُحدد'}`,
-    `  • مخاوفه الصريحة: ${analysis.turkeyFearAr.length ? analysis.turkeyFearAr.join(' · ') : 'لم يُحدد'}`,
-    `  • جسر الإقناع التكيفي المقترح لآسر: ${analysis.personalizedTurkeyBridgeAr}`,
+    `  • ما يشدّه: ${analysis.turkeyAttractionAr.length ? analysis.turkeyAttractionAr.join(' · ') : 'لم يُحدد'}`,
+    `  • مخاوفه: ${analysis.turkeyFearAr.length ? analysis.turkeyFearAr.join(' · ') : 'لم يُحدد'}`,
+    `  • محاور الجاهزية الخمسة: ${TURKEY_5_PILLARS.map((p) => `${p.titleEn}=${turkeyReadiness.pillarScores[p.id]}/2`).join(' | ')}`,
+    `  • أسئلة المقابلة اللي كتب لها مسودة: ${draftedQs.length}/${TURKEY_25_QUESTIONS.length}`,
+    ...(draftedQs.length > 0
+      ? draftedQs.slice(0, 4).map(([qid, txt]) => {
+          const qObj = TURKEY_25_QUESTIONS.find((q) => q.id === qid);
+          return `     ↳ س${qObj?.num ?? qid}: ${txt.slice(0, 90)}`;
+        })
+      : []),
+    ...(state.turkeyCamp.graduateQuestions.length > 0
+      ? [`  • أسئلة آسر لخريج المنحة: ${state.turkeyCamp.graduateQuestions.join(' | ')}`]
+      : []),
+    `  • جسر الإقناع التكيفي: ${analysis.personalizedTurkeyBridgeAr}`,
     ``,
-    `📌 ٤) خطة التعامل للأب هذا الأسبوع (مبنية على عائق آسر):`,
-    `  ✅ اعمل (DO): ${analysis.fatherDirectiveDoAr}`,
-    `  ⛔ وقّف (STOP): ${analysis.fatherDirectiveStopAr}`,
+    `📌 ٥) التفسير السلوكي التلقائي لتفاعلات آسر (السلوك أهم من الاستبيان):`,
+    ...behavioralInsights,
     ``,
-    `📌 ٥) تغطية النماذج الاسترشادية (الإجمالي: ${totalSeen}/${totalQuestions} سؤال = ${totalPct}% · صح ${totalCorrect} · متبقي ${totalUnseen}):`,
+    `📌 ٦) تغطية النماذج الاسترشادية (${totalSeen}/${totalQuestions} سؤال = ${totalPct}% · صح ${totalCorrect} · متبقي ${totalUnseen}):`,
     ...covLines,
     `  • أيام المذاكرة النشطة: ${state.activeDays.length} يوم · إجمالي وقت المذاكرة: ${totalMinutes} دقيقة`,
-    `  • تقييم الـ ٥ ثواني بعد الدروس: مناسب=${fbCounts.just_right} | تقيل=${fbCounts.too_heavy} | سهل=${fbCounts.too_easy} | محتاج توضيح=${fbCounts.confusing}`,
+    `  • تقييم الـ ٥ ثواني: مناسب=${fbCounts.just_right} | تقيل=${fbCounts.too_heavy} | سهل=${fbCounts.too_easy} | محتاج توضيح=${fbCounts.confusing}`,
     ...(recentLessons.length > 0
-      ? [``, `📌 ٦) آخر الدروس التي تم فتحها/حلّها:`, ...recentLessons]
-      : [``, `📌 ٦) آخر الدروس: لم يبدأ درساً بعد — أول مهمة جاهزة على شاشة Today.`]),
+      ? [``, `📌 ٧) آخر الدروس المفتوحة:`, ...recentLessons]
+      : [``, `📌 ٧) آخر الدروس: لم يبدأ درساً بعد.`]),
     ``,
-    `📌 ٧) متابعة مستندات منحة تركيا (${readyDocs.length}/${TDV_DOCUMENTS.length} جاهز):`,
-    `  ✅ الجاهزة (${readyDocs.length}): ${readyDocs.length ? readyDocs.map((d) => d.titleAr).join(' | ') : 'لا يوجد بعد'}`,
-    `  ⏳ المتبقية (${pendingDocs.length}): ${pendingDocs.length ? pendingDocs.map((d) => d.titleAr).join(' | ') : 'اكتمل الملف بالكامل ✓'}`,
+    `📌 ٨) مستندات منحة تركيا (${readyDocs.length}/${TDV_DOCUMENTS.length} جاهز):`,
+    `  ✅ الجاهزة: ${readyDocs.length ? readyDocs.map((d) => d.titleAr).join(' | ') : 'لا يوجد بعد'}`,
+    `  ⏳ المتبقية: ${pendingDocs.length ? pendingDocs.map((d) => d.titleAr).join(' | ') : 'اكتمل الملف ✓'}`,
     ``,
-    `📌 ٨) تفاصيل اختيارات الجولة الأولى (مواقف الميول):`,
+    `📌 ٩) سجل التفاعلات السلوكية الزمني (آخر ${recentLogLines.length} حدث — Behavioral Log):`,
+    ...(recentLogLines.length > 0 ? recentLogLines : ['  • لا توجد أحداث مسجلة بعد.']),
+    ``,
+    `📌 ١٠) إجابات الجولة الأولى بالتفصيل:`,
     ...r1Lines,
   ];
 

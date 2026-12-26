@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   BookOpen,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -24,11 +26,11 @@ import {
   Trash2,
   Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import { buildDropUrl, type DropEvent, type SubjectId } from './aser/contract';
 import {
   DISCOVERY_QUESTIONS,
-  DISCOVERY_ROUNDS,
   TDV_DOCUMENTS,
   analyzeAserProfile,
 } from './aser/discoveryEngine';
@@ -54,10 +56,12 @@ import {
 import {
   ASER_REQUEST_CHIPS,
   ISTANBUL_INTEL_CARDS,
+  appendBehavioralEvent,
   autoSyncSnapshot,
   buildFatherBrief,
   buildFullCycleAnalysisReport,
   buildSanitizedSnapshot,
+  evaluatePivotGates,
   getTodaysDocPrompt,
   getWeeklySafeZone,
   ingestOutbox,
@@ -68,12 +72,17 @@ import {
   sendReportToBackend,
   wipeTier2Vault,
   type AserRequestId,
+  type BehavioralEventType,
   type HubState,
+  type InnerMirrorState,
   type MissionFeedbackRating,
   type TurkeyBranch,
+  type TurkeyCampState,
 } from './aser/hubStore';
+import { InnerMirrorTab } from './components/InnerMirrorTab';
+import { TurkeyCampTab } from './components/TurkeyCampTab';
 
-type Tab = 'today' | 'subjects' | 'discover' | 'dad';
+type Tab = 'today' | 'subjects' | 'myself' | 'turkey' | 'dad';
 
 const POST_EXAM_UNLOCK_DAY = '2027-01-22';
 
@@ -89,19 +98,19 @@ const CONTEXT_HELP: Record<
     titleEn: 'How to Use · Today',
     bullets: [
       {
-        label: '1) Start Mission:',
+        label: '1) Start 12-Min / 2-Min Quick Start:',
         color: 'text-[#F5B700]',
-        text: 'افتح مهمة النهارده في 4 صفحات بالترتيب: الشرح ← 5 أسئلة تدريب بالتلميحات ← 5 أسئلة زي الامتحان ← Finish & Return.',
+        text: 'لو جاهز اضغط Start 12-Min Mission. ولو مكسل أو راجع بعد راحة اضغط 2-Min Quick Start عشان تكسر الحاجز في دقيقتين بس!',
       },
       {
-        label: '2) كارت أوراق المنحة:',
+        label: '2) Download All Audio:',
         color: 'text-[#38BDF8]',
-        text: 'كل يوم بيظهرلك مستند واحد من أوراق منحة تركيا — اضغط Ready ✓ أول ما يجهز، أو Not Yet عشان يفكرك بواحد تاني.',
+        text: 'ضغطة واحدة تنزل كل تسجيلات الـ ٥ مواد (١٢٩ تسجيل) على الموبايل وتشتغل أوفلاين في كل التطبيقات.',
       },
       {
-        label: '3) تقييم الـ 5 ثواني:',
+        label: '3) كارت أوراق المنحة:',
         color: 'text-[#22C55E]',
-        text: 'بعد ما ترجع من أي درس، اضغط زرار واحد (Just Right / Too Heavy) عشان التطبيق يضبطلك صعوبة الجلسات الجاية.',
+        text: 'سؤال يومي على وثيقة من الـ ٨ مستندات — اضغط Ready ✓ أول ما تجهز أو Not Yet.',
       },
     ],
   },
@@ -109,59 +118,79 @@ const CONTEXT_HELP: Record<
     titleEn: 'How to Use · Subjects',
     bullets: [
       {
-        label: '1) عداد النماذج الاسترشادية:',
+        label: '1) عداد الـ ٢٩٣ سؤال:',
         color: 'text-[#F5B700]',
-        text: 'تحت كل مادة هتلاقي 4 أرقام حقيقية: Total (إجمالي أسئلة النماذج) · Seen (اتسألت كام سؤال) · Correct (جاوبت كام صح) · Unseen Left (باقي كام سؤال لسه ما شفتوش).',
+        text: 'يعرض لك لكل مادة: Total (الإجمالي) · Seen (اتسألت كام) · Correct (الصح) · Unseen Left (باقي كام لسه ما شفتوش).',
       },
       {
-        label: '2) Start Lesson →:',
+        label: '2) خريطة الحالات الأربعة:',
         color: 'text-[#38BDF8]',
-        text: 'يفتحلك فوراً الدرس اللي عليه الدور في المادة دي بالترتيب الذكي.',
+        text: 'كل درس بيتنقل من Untouched ← Touched ← Solo Pass ← Delayed 48h (لما تنجح فيه تاني بعد يومين عشان نضمن ما تنساهوش).',
       },
       {
-        label: '3) الهدف قبل الامتحان:',
+        label: '3) Start Lesson →:',
         color: 'text-[#22C55E]',
-        text: 'نوصّل Unseen Left لصفر في المواد الأساسية عشان ما يدخلش الامتحان غير وهو شايف كل أفكار النماذج.',
+        text: 'يفتحلك فوراً الدرس اللي عليه الدور في المادة دي.',
       },
     ],
   },
-  discover: {
-    titleEn: 'How to Use · Discover',
+  myself: {
+    titleEn: 'How to Use · Myself (Inner Mirror)',
     bullets: [
       {
-        label: '1) 4 جولات سريعة (دقيقتين):',
+        label: '1) Profile Radar & Discovery:',
         color: 'text-[#F5B700]',
-        text: 'جاوب على جولات الاستكشاف بصراحة عشان التطبيق يكتشف ميولك، قيمك، هدفك، وأكبر عائق بيخليك تأجل المذاكرة.',
+        text: 'خريطة ميولك السداسية (RIASEC) عشان تشوف قوتك الحقيقية من جوا بوضوح.',
       },
       {
-        label: '2) خطة تكيفية على مقاسك:',
+        label: '2) Possible Selves & WOOP Plan:',
         color: 'text-[#38BDF8]',
-        text: 'بمجرد ما تضغط Save Round، التطبيق بيحلل إجاباتك ويربط هدفك وميولك بمنحة تركيا والمذاكرة اليومية تلقائياً.',
+        text: 'اكتب النسخة اللي عايز توصلها وخطة «لو حصل كذا ← هعمل كذا» (+٦٠٪ التزام مثبت علمياً).',
       },
       {
-        label: '3) قرارك بالكامل:',
+        label: '3) Confidence & Dad Card:',
         color: 'text-[#22C55E]',
-        text: 'تقدر تعدل أي جولة في أي وقت، ولو اخترت Hide Turkey Cards في الجولة ٤ بتختفي كروت تركيا فوراً.',
+        text: 'قيّم ثقتك من ٠ لـ ١٠ في كل مادة، واختار إزاي بابا يساعدك بدون أي ضغط.',
+      },
+    ],
+  },
+  turkey: {
+    titleEn: 'How to Use · Turkey 2027 Camp',
+    bullets: [
+      {
+        label: '1) Fear Lab & Plan B:',
+        color: 'text-[#F5B700]',
+        text: 'اضغط على أي خوف عندك عشان تشوف الحقيقة الموثقة من أدلة ٢٠٢٦–٢٠٢٧ + بدائل الأمان في مصر (STEM وWE وUWC).',
+      },
+      {
+        label: '2) 5-Pillar Rubric (/10) & 25 Q Bank:',
+        color: 'text-[#38BDF8]',
+        text: 'مقياس جاهزيتك من ١٠ (الهدف ≥ ٨) + ٢٥ سؤال مقابلة بإطارات تفكير عشان تكتب أفكارك إنت بدون حفظ.',
+      },
+      {
+        label: '3) 10-Week Plan:',
+        color: 'text-[#22C55E]',
+        text: 'جدول ١٠ أسابيع بعد امتحانات يناير (١٥–٢٠ دقيقة يومياً فقط) لحد الجاهزية التامة ٢٠ مارس.',
       },
     ],
   },
   dad: {
-    titleEn: 'How to Use · Dad Brief',
+    titleEn: 'How to Use · Dad Brief & Log',
     bullets: [
       {
-        label: '1) أنت بتشوف الملخص الأول:',
+        label: '1) مزامنة فورية + تقرير ٩ مساءً:',
         color: 'text-[#F5B700]',
-        text: 'اختر طلبك من بابا الليلة، وبعدين اضغط Send via Telegram أو Send via WhatsApp عشان يوصله ملخص 5 سطور بس.',
+        text: 'كل إنجاز بيتبعت تلقائياً لبابا على تليجرام بكود فريد (SA-YYMMDD-R##) مع نسخة تأكيد يومية ٩ مساءً.',
       },
       {
-        label: '2) متابعة أوراق المنحة (8 مستندات):',
+        label: '2) التقرير السلوكي التفصيلي:',
         color: 'text-[#38BDF8]',
-        text: 'يظهرلك هنا كارت الوثيقة اليومية وكمان قائمة View All 8 Docs عشان تعلم على كل ورقة بتجهزها.',
+        text: 'يجمع مرآة الذات + جاهزية تركيا + تغطية النماذج + السجل السلوكي للتفاعلات عشان نفهم ميولك أعمق في كل دورة.',
       },
       {
-        label: '3) تقرير الدورة التكيفية:',
+        label: '3) View All 8 Docs:',
         color: 'text-[#22C55E]',
-        text: 'زرار Send Analysis via Telegram أو Copy Full Analysis بيبعت تقرير الميول وتغطية الأسئلة عشان نطور الخطة في الدورة الجاية.',
+        text: 'قائمة أوراق المنحة الثمانية كاملة عشان تتابعوا تجهيزها مع بعض.',
       },
     ],
   },
@@ -189,79 +218,9 @@ export default function App() {
   const [audioDownloading, setAudioDownloading] = useState(false);
   const [audioDetailsOpen, setAudioDetailsOpen] = useState(false);
   const audioAbortRef = useRef<AbortController | null>(null);
+  const sessionLoggedRef = useRef(false);
 
   const today = todayCairo();
-
-  // Load 129-clip unified offline audio manifest & inspect live IndexedDB status across all 5 apps
-  useEffect(() => {
-    let active = true;
-    void loadUnifiedAudioManifest()
-      .then(async (manifest) => {
-        if (!active) return;
-        setAudioManifest(manifest);
-        const st = await inspectOfflineAudioStatus(manifest);
-        if (active) setAudioStatus(st);
-      })
-      .catch(() => {
-        /* ignore offline manifest error */
-      });
-    return () => {
-      active = false;
-      audioAbortRef.current?.abort();
-    };
-  }, []);
-
-  const handleToggleAudioDownload = async () => {
-    if (audioDownloading) {
-      audioAbortRef.current?.abort();
-      setAudioDownloading(false);
-      flash('Audio download paused');
-      return;
-    }
-    let manifest = audioManifest;
-    if (manifest.length === 0) {
-      try {
-        manifest = await loadUnifiedAudioManifest();
-        setAudioManifest(manifest);
-      } catch {
-        flash('Could not load audio list — check Wi-Fi');
-        return;
-      }
-    }
-    const ac = new AbortController();
-    audioAbortRef.current = ac;
-    setAudioDownloading(true);
-    setAudioDetailsOpen(true);
-    try {
-      const res = await downloadAllOfflineAudio(
-        manifest,
-        (p) => setAudioStatus(p),
-        ac.signal,
-      );
-      setAudioStatus(res);
-      if (!ac.signal.aborted) {
-        if (res.failed === 0 && res.saved >= res.total) {
-          flash(`All ${res.total} audio clips saved offline ✓`);
-        } else if (res.failed > 0) {
-          flash(`Saved ${res.saved}/${res.total} · ${res.failed} failed (tap Retry)`);
-        }
-      }
-    } finally {
-      setAudioDownloading(false);
-      audioAbortRef.current = null;
-    }
-  };
-
-  const handleClearOfflineAudio = async () => {
-    audioAbortRef.current?.abort();
-    setAudioDownloading(false);
-    if (audioManifest.length > 0) {
-      await clearAllOfflineAudio(audioManifest);
-      const st = await inspectOfflineAudioStatus(audioManifest);
-      setAudioStatus(st);
-      flash('Offline audio cleared');
-    }
-  };
 
   const dispatchAutoSync = (
     targetState: HubState,
@@ -290,31 +249,50 @@ export default function App() {
     });
   };
 
+  // Log session open once per mount + sync outbox & offline retries
   useEffect(() => {
+    if (!sessionLoggedRef.current) {
+      sessionLoggedRef.current = true;
+      setState((prev) => {
+        const logged = appendBehavioralEvent(prev, 'SESSION_OPEN', 'Opened Super Aser Hub');
+        saveHubState(logged);
+        return logged;
+      });
+    }
+
     const sync = () => {
       setCoverage(readQuestionCoverage());
       setState((prev) => {
         const { next, newlyIngested } = ingestOutbox(prev);
         if (newlyIngested.length > 0) {
+          const latest = newlyIngested[newlyIngested.length - 1];
           const nextRev = prev.sync.rev + 1;
           const nextCode = makeMsgCode(todayCairo(), nextRev);
+          const logType: BehavioralEventType =
+            latest.blocksCompleted > 0 ? 'MISSION_DONE' : 'MISSION_EARLY_EXIT';
+          const mins = Math.max(1, Math.round(latest.durationSec / 60));
+          const withLog = appendBehavioralEvent(
+            next,
+            logType,
+            `${latest.subjectId}:${latest.archetypeId} (${mins}m, attempts=${latest.attempts}, passes=${latest.passes}, hints=${latest.stalledCount})`,
+            latest.subjectId,
+          );
           const withRev: HubState = {
-            ...next,
+            ...withLog,
             sync: {
-              ...next.sync,
+              ...withLog.sync,
               rev: nextRev,
               lastMsgCode: nextCode,
               lastSyncStatus: 'pending',
             },
           };
           saveHubState(withRev);
-          setRecentDrop(newlyIngested[newlyIngested.length - 1]);
+          setRecentDrop(latest);
           setRecentFeedbackSaved(false);
           setTab('today');
-          dispatchAutoSync(withRev, 'MISSION', false);
+          dispatchAutoSync(withRev, 'MISSION', true);
           return withRev;
         }
-        // Retry any offline-pending auto-sync when connectivity/focus returns
         if (next.sync.rev > next.sync.lastSyncedRev) {
           dispatchAutoSync(next, 'RETRY', false);
         }
@@ -332,6 +310,25 @@ export default function App() {
     };
   }, []);
 
+  // Load unified 129-clip offline audio manifest
+  useEffect(() => {
+    let active = true;
+    void loadUnifiedAudioManifest()
+      .then(async (manifest) => {
+        if (!active) return;
+        setAudioManifest(manifest);
+        const st = await inspectOfflineAudioStatus(manifest);
+        if (active) setAudioStatus(st);
+      })
+      .catch(() => {
+        /* ignore offline */
+      });
+    return () => {
+      active = false;
+      audioAbortRef.current?.abort();
+    };
+  }, []);
+
   const updateState = (updater: (prev: HubState) => HubState) => {
     setState((prev) => {
       const next = updater(prev);
@@ -340,9 +337,20 @@ export default function App() {
     });
   };
 
+  const logEventOnly = (type: BehavioralEventType, detail: string, subjectId?: SubjectId) => {
+    updateState((s) => appendBehavioralEvent(s, type, detail, subjectId));
+  };
+
   const flash = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(null), 3200);
+  };
+
+  const handleSwitchTab = (nextTab: Tab) => {
+    setTab(nextTab);
+    if (nextTab !== tab) {
+      logEventOnly('TAB_VISIT', nextTab);
+    }
   };
 
   const items = useMemo(() => buildAllItems(state.lastDayByItem), [state.lastDayByItem, state.events]);
@@ -374,6 +382,7 @@ export default function App() {
     () => getTodaysDocPrompt(state.docsState, today),
     [state.docsState, today],
   );
+  const activePivotGate = useMemo(() => evaluatePivotGates(state, today), [state, today]);
 
   const totalCoverageStats = useMemo(() => {
     const vals = Object.values(coverage);
@@ -391,7 +400,6 @@ export default function App() {
     Math.min(...Object.values(EXAM_DATE).map((d) => Math.max(0, daysBetween(today, d)))),
   );
 
-  // Order Istanbul Intel cards based on Aser's top discovered inclination!
   const nextIstanbulCard = useMemo(() => {
     if (state.tier2.turkeyBranch === 'C_muted') return null;
     const skipped = new Set(state.tier2.intelSkippedIds);
@@ -413,7 +421,15 @@ export default function App() {
     return 1;
   }, [state.tier2.discovery.completedRounds]);
 
-  const launchMission = (subject: SubjectId, archetypeId: string, blockMin = 12) => {
+  const launchMission = (subject: SubjectId, archetypeId: string, blockMin: 2 | 12 = 12) => {
+    updateState((s) =>
+      appendBehavioralEvent(
+        s,
+        'MISSION_LAUNCH',
+        `${subject}:${archetypeId} (${blockMin}m)`,
+        subject,
+      ),
+    );
     const dropId = `${subject.slice(0, 2)}_${Date.now().toString(36)}`;
     const url = buildDropUrl(subject, {
       dropId,
@@ -425,17 +441,68 @@ export default function App() {
     window.location.assign(url);
   };
 
+  const handleToggleAudioDownload = async () => {
+    if (audioDownloading) {
+      audioAbortRef.current?.abort();
+      setAudioDownloading(false);
+      flash('Audio download paused');
+      return;
+    }
+    let manifest = audioManifest;
+    if (manifest.length === 0) {
+      try {
+        manifest = await loadUnifiedAudioManifest();
+        setAudioManifest(manifest);
+      } catch {
+        flash('Could not load audio list — check Wi-Fi');
+        return;
+      }
+    }
+    logEventOnly('AUDIO_DOWNLOAD', `Started offline pack (${audioStatus?.saved ?? 0}/${manifest.length})`);
+    const ac = new AbortController();
+    audioAbortRef.current = ac;
+    setAudioDownloading(true);
+    setAudioDetailsOpen(true);
+    try {
+      const res = await downloadAllOfflineAudio(manifest, (p) => setAudioStatus(p), ac.signal);
+      setAudioStatus(res);
+      if (!ac.signal.aborted) {
+        if (res.failed === 0 && res.saved >= res.total) {
+          flash(`All ${res.total} audio clips saved offline ✓`);
+        } else if (res.failed > 0) {
+          flash(`Saved ${res.saved}/${res.total} · ${res.failed} failed (tap Retry)`);
+        }
+      }
+    } finally {
+      setAudioDownloading(false);
+      audioAbortRef.current = null;
+    }
+  };
+
+  const handleClearOfflineAudio = async () => {
+    audioAbortRef.current?.abort();
+    setAudioDownloading(false);
+    if (audioManifest.length > 0) {
+      await clearAllOfflineAudio(audioManifest);
+      const st = await inspectOfflineAudioStatus(audioManifest);
+      setAudioStatus(st);
+      flash('Offline audio cleared');
+    }
+  };
+
   const markDocReady = (docId: string) => {
+    const title = TDV_DOCUMENTS.find((d) => d.id === docId)?.titleAr ?? docId;
     setState((prev) => {
       const nextRev = prev.sync.rev + 1;
+      const logged = appendBehavioralEvent(prev, 'DOC_READY', title);
       const next: HubState = {
-        ...prev,
+        ...logged,
         docsState: {
-          ...prev.docsState,
-          readyIds: Array.from(new Set([...prev.docsState.readyIds, docId])),
+          ...logged.docsState,
+          readyIds: Array.from(new Set([...logged.docsState.readyIds, docId])),
         },
         sync: {
-          ...prev.sync,
+          ...logged.sync,
           rev: nextRev,
           lastMsgCode: makeMsgCode(today, nextRev),
           lastSyncStatus: 'pending',
@@ -462,16 +529,20 @@ export default function App() {
   };
 
   const deferDocToday = (docId: string) => {
-    updateState((s) => ({
-      ...s,
-      docsState: {
-        ...s.docsState,
-        deferredToday: {
-          ...s.docsState.deferredToday,
-          [today]: Array.from(new Set([...(s.docsState.deferredToday[today] ?? []), docId])),
+    const title = TDV_DOCUMENTS.find((d) => d.id === docId)?.titleAr ?? docId;
+    updateState((s) => {
+      const logged = appendBehavioralEvent(s, 'DOC_NOT_YET', title);
+      return {
+        ...logged,
+        docsState: {
+          ...logged.docsState,
+          deferredToday: {
+            ...logged.docsState.deferredToday,
+            [today]: Array.from(new Set([...(logged.docsState.deferredToday[today] ?? []), docId])),
+          },
         },
-      },
-    }));
+      };
+    });
     flash('Noted — showing next document');
   };
 
@@ -479,14 +550,20 @@ export default function App() {
     if (!recentDrop) return;
     setState((prev) => {
       const nextRev = prev.sync.rev + 1;
+      const logged = appendBehavioralEvent(
+        prev,
+        'FEEDBACK_RATED',
+        `${recentDrop.subjectId}:${recentDrop.archetypeId} => ${rating}`,
+        recentDrop.subjectId,
+      );
       const next: HubState = {
-        ...prev,
+        ...logged,
         ui: {
-          ...prev.ui,
-          tone: rating === 'confusing' || rating === 'too_heavy' ? 'calm' : prev.ui.tone,
+          ...logged.ui,
+          tone: rating === 'confusing' || rating === 'too_heavy' ? 'calm' : logged.ui.tone,
         },
         feedbackHistory: [
-          ...prev.feedbackHistory,
+          ...logged.feedbackHistory,
           {
             day: today,
             subjectId: recentDrop.subjectId,
@@ -495,14 +572,14 @@ export default function App() {
           },
         ].slice(-60),
         sync: {
-          ...prev.sync,
+          ...logged.sync,
           rev: nextRev,
           lastMsgCode: makeMsgCode(today, nextRev),
           lastSyncStatus: 'pending',
         },
       };
       saveHubState(next);
-      dispatchAutoSync(next, `FEEDBACK-${rating.toUpperCase()}`, false);
+      dispatchAutoSync(next, `FEEDBACK-${rating.toUpperCase()}`, true);
       return next;
     });
     setRecentFeedbackSaved(true);
@@ -514,13 +591,9 @@ export default function App() {
       const prev = s.tier2.discovery.answers[questionId] ?? [];
       let nextArr: string[];
       if (multiSelect && multiSelect > 1) {
-        if (prev.includes(optionId)) {
-          nextArr = prev.filter((id) => id !== optionId);
-        } else if (prev.length >= multiSelect) {
-          nextArr = [...prev.slice(1), optionId];
-        } else {
-          nextArr = [...prev, optionId];
-        }
+        if (prev.includes(optionId)) nextArr = prev.filter((id) => id !== optionId);
+        else if (prev.length >= multiSelect) nextArr = [...prev.slice(1), optionId];
+        else nextArr = [...prev, optionId];
       } else {
         nextArr = [optionId];
       }
@@ -564,19 +637,20 @@ export default function App() {
         nextTone = style === 'step_by_step' ? 'calm' : 'direct';
       }
       const nextRev = prev.sync.rev + 1;
+      const logged = appendBehavioralEvent(prev, 'DISCOVERY_SAVED', `Completed Round ${round}/4`);
       const next: HubState = {
-        ...prev,
-        ui: { ...prev.ui, tone: nextTone },
+        ...logged,
+        ui: { ...logged.ui, tone: nextTone },
         sync: {
-          ...prev.sync,
+          ...logged.sync,
           rev: nextRev,
           lastMsgCode: makeMsgCode(today, nextRev),
           lastSyncStatus: 'pending',
         },
         tier2: {
-          ...prev.tier2,
+          ...logged.tier2,
           turkeyBranch: nextTurkey,
-          discovery: { ...prev.tier2.discovery, completedRounds: nextCompleted },
+          discovery: { ...logged.tier2.discovery, completedRounds: nextCompleted },
         },
       };
       saveHubState(next);
@@ -591,6 +665,60 @@ export default function App() {
       flash('All 4 Discovery Rounds saved! Adaptive plan live');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveInnerMirror = (
+    nextMirror: InnerMirrorState,
+    logType: BehavioralEventType,
+    logDetail: string,
+    triggerSync: boolean,
+  ) => {
+    setState((prev) => {
+      const logged = appendBehavioralEvent(prev, logType, logDetail);
+      const nextRev = triggerSync ? prev.sync.rev + 1 : prev.sync.rev;
+      const next: HubState = {
+        ...logged,
+        innerMirror: nextMirror,
+        sync: triggerSync
+          ? {
+              ...logged.sync,
+              rev: nextRev,
+              lastMsgCode: makeMsgCode(today, nextRev),
+              lastSyncStatus: 'pending',
+            }
+          : logged.sync,
+      };
+      saveHubState(next);
+      if (triggerSync) dispatchAutoSync(next, 'INNER-MIRROR', true);
+      return next;
+    });
+  };
+
+  const handleUpdateTurkeyCamp = (
+    nextCamp: TurkeyCampState,
+    logType: BehavioralEventType,
+    logDetail: string,
+    triggerSync: boolean,
+  ) => {
+    setState((prev) => {
+      const logged = appendBehavioralEvent(prev, logType, logDetail);
+      const nextRev = triggerSync ? prev.sync.rev + 1 : prev.sync.rev;
+      const next: HubState = {
+        ...logged,
+        turkeyCamp: nextCamp,
+        sync: triggerSync
+          ? {
+              ...logged.sync,
+              rev: nextRev,
+              lastMsgCode: makeMsgCode(today, nextRev),
+              lastSyncStatus: 'pending',
+            }
+          : logged.sync,
+      };
+      saveHubState(next);
+      if (triggerSync) dispatchAutoSync(next, 'TURKEY-CAMP', true);
+      return next;
+    });
   };
 
   const handleTelegramSend = async (kind: 'daily_brief' | 'cycle_analysis', text: string) => {
@@ -622,7 +750,7 @@ export default function App() {
       flash(
         kind === 'daily_brief'
           ? `Sent via Telegram (${res.msgCode || manualCode}) ✓`
-          : `Analysis sent (${res.msgCode || manualCode}) ✓`,
+          : `Detailed Log & Analysis sent (${res.msgCode || manualCode}) ✓`,
       );
     } else if (res.reason === 'TELEGRAM_NOT_CONFIGURED') {
       flash('Telegram Bot not linked on Vercel yet — use WhatsApp or Copy');
@@ -631,7 +759,7 @@ export default function App() {
     }
   };
 
-  // Reusable 1-Tap Unified Offline Audio Manager Card (downloads all 129 clips for all 5 apps)
+  // Reusable 1-Tap Unified Offline Audio Manager Card
   const renderOfflineAudioCard = () => {
     const total = audioStatus?.total ?? 129;
     const saved = audioStatus?.saved ?? 0;
@@ -654,11 +782,6 @@ export default function App() {
           </span>
         </div>
 
-        <p className="text-[11px] text-slate-400 leading-relaxed">
-          ضغطة واحدة هنا تنزّل تسجيلات المواد الخمسة كلها وتربطها تلقائياً بالتطبيقات عشان تشتغل بدون نت.
-        </p>
-
-        {/* Overall Progress Bar */}
         <div className="h-2.5 w-full rounded-full bg-[#0B0F14] overflow-hidden border border-[#24303F]">
           <div
             className={`h-full transition-all duration-300 ${
@@ -677,20 +800,14 @@ export default function App() {
         {!audioDownloading && failed > 0 && (
           <div className="rounded-xl bg-amber-500/10 border border-amber-500/40 px-3 py-2 text-[11px] text-amber-200 space-y-1">
             <div>تعذّر تنزيل {failed} تسجيل بسبب الشبكة — اضغط Retry Failed لاستكمالهم فقط.</div>
-            {audioStatus?.failedLabels && audioStatus.failedLabels.length > 0 && (
-              <div className="text-[10px] text-amber-300/90 truncate">
-                {audioStatus.failedLabels.slice(0, 3).join(' · ')}
-              </div>
-            )}
           </div>
         )}
 
-        {/* 1-Tap English Action Buttons */}
         <div className="flex items-center gap-2" dir="ltr">
           <button
             type="button"
             onClick={() => void handleToggleAudioDownload()}
-            className={`flex-1 min-h-[46px] px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 transition ${
+            className={`flex-1 min-h-[44px] px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 transition ${
               audioDownloading
                 ? 'bg-amber-500/20 border border-amber-400 text-amber-200'
                 : allReady
@@ -725,14 +842,13 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAudioDetailsOpen((v) => !v)}
-            className="min-h-[46px] px-3 rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-300 text-xs font-bold inline-flex items-center gap-1"
+            className="min-h-[44px] px-3 rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-300 text-xs font-bold inline-flex items-center gap-1"
           >
             <span>Status</span>
             {audioDetailsOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
         </div>
 
-        {/* Per-Subject Live Offline Status Breakdown */}
         {audioDetailsOpen && audioStatus && (
           <div className="space-y-2 border-t border-[#24303F] pt-3">
             <div className="grid grid-cols-1 gap-1.5">
@@ -745,14 +861,16 @@ export default function App() {
                     className="rounded-lg bg-[#0B0F14] border border-[#24303F] px-3 py-2 flex items-center justify-between gap-2 text-xs"
                   >
                     <span className="font-semibold text-slate-200">{SUBJECT_META[sid].nameAr}</span>
-                    <div className="flex items-center gap-2 font-mono-tabular" dir="ltr">
-                      <span className={sub.saved >= sub.total && sub.total > 0 ? 'text-emerald-400 font-bold' : 'text-sky-300 font-bold'}>
-                        {sub.saved}/{sub.total} ({subPct}%)
-                      </span>
-                      {sub.failed > 0 && (
-                        <span className="text-[10px] text-amber-300">({sub.failed} err)</span>
-                      )}
-                    </div>
+                    <span
+                      className={
+                        sub.saved >= sub.total && sub.total > 0
+                          ? 'text-emerald-400 font-bold font-mono-tabular'
+                          : 'text-sky-300 font-bold font-mono-tabular'
+                      }
+                      dir="ltr"
+                    >
+                      {sub.saved}/{sub.total} ({subPct}%)
+                    </span>
                   </div>
                 );
               })}
@@ -761,7 +879,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleClearOfflineAudio()}
-                className="w-full min-h-[38px] rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center justify-center gap-1.5"
+                className="w-full min-h-[36px] rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center justify-center gap-1.5"
                 dir="ltr"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -774,7 +892,7 @@ export default function App() {
     );
   };
 
-  // Reusable Rotating Daily Scholarship Document Check Card (appears on BOTH Today and Dad Brief)
+  // Reusable Rotating Daily Scholarship Document Check Card
   const renderDailyDocCard = () => {
     if (state.tier2.turkeyBranch === 'C_muted') return null;
 
@@ -852,7 +970,7 @@ export default function App() {
     );
   };
 
-  // ==================== CLEAN WELCOME SCREEN ====================
+  // ==================== WELCOME SCREEN ====================
   if (!state.onboarded) {
     return (
       <div className="min-h-screen bg-[#0B0F14] text-slate-100 tactical-grid px-4 py-6 pb-[calc(24px+env(safe-area-inset-bottom))]">
@@ -865,40 +983,40 @@ export default function App() {
               </span>
             </div>
             <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#131A22] border border-[#24303F] text-emerald-400">
-              Adaptive Hub
+              v2.0 Adaptive Hub
             </span>
           </div>
 
           <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-3" dir="rtl">
-            <h1 className="text-xl font-bold text-white">أهلاً يا آسر — خطتك على مقاسك</h1>
+            <h1 className="text-xl font-bold text-white">أهلاً يا آسر — مرآتك وخطتك لمستقبلك</h1>
             <p className="text-sm text-slate-300 leading-relaxed">
-              التطبيق ده بيساعدك تكتشف <strong className="text-[#F5B700]">ميولك وهدفك الحقيقي</strong>،
-              ويختصرلك الـ 5 مواد في مهمة واحدة واضحة بـ 4 صفحات متتالية:
+              ده مركزك الشخصي عشان <strong className="text-[#F5B700]">تكتشف ميولك وتحدد هدفك</strong>،
+              وتخلّص الشهادة الإعدادية بأذكى مجهود، وتجهّز لمنحة تركيا ٢٠٢٧ بهدوء وبقرارك:
             </p>
             <div className="grid grid-cols-1 gap-2 pt-1 text-xs text-slate-200">
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
-                <strong className="text-[#F5B700]">1) Discover (دقيقتين):</strong> 4 جولات سريعة تكشف
-                ميولك وأهدافك عشان نبني خطة تناسبك إنت.
+                <strong className="text-[#F5B700]">1) Myself:</strong> مرآة ميولك السداسية + تمرين
+                النسخة القادمة منك + خطة التنفيذ السريعة WOOP.
               </div>
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
-                <strong className="text-[#38BDF8]">2) مهمة اليوم (4 صفحات):</strong> الشرح والصوت ← 5
-                أسئلة تدريب متنوعة بالتلميحات ← 5 أسئلة زي النماذج الاسترشادية ← Finish &amp; Return.
+                <strong className="text-[#38BDF8]">2) Today &amp; Subjects:</strong> مهمة يومية (١٢ دقيقة أو
+                بداية سريعة دقيقتين) + عداد الـ ٢٩٣ سؤال + كل الصوتيات أوفلاين.
               </div>
               <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] px-3 py-2.5">
-                <strong className="text-[#22C55E]">3) عداد النماذج + أوراق المنحة:</strong> تعرف بالظبط
-                باقي كام سؤال في كل مادة وتجهّز أوراق المنحة ورقة بورقة.
+                <strong className="text-[#22C55E]">3) Turkey 2027:</strong> حسم مخاوفك بالحقائق + خطة
+                أمان Plan B + ٢٥ سؤال مقابلة + خطة الـ ١٠ أسابيع.
               </div>
             </div>
           </section>
 
-          <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2.5" dir="rtl">
+          <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2" dir="rtl">
             <div className="flex items-center gap-2 text-[#38BDF8]">
               <Lock className="w-4 h-4 shrink-0" />
-              <h2 className="text-sm font-bold">الخصوصية والشفافية 100%</h2>
+              <h2 className="text-sm font-bold">شراكة شفافة ١٠٠٪ مع بابا</h2>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              تحديث الإنجاز اليومي (اسم الدرس وعداد النماذج وأوراق المنحة) بيتبعت لبابا تلقائياً عشان يطمن
-              بكود خاص لكل رسالة — ومفيش درجات أو أخطاء بتتبعت أبداً.
+              التطبيق بيرصد تفاعلاتك وإنجازك ويرسل التقرير السلوكي لبابا تلقائياً بكود خاص لكل رسالة
+              عشان يساعدك تحقق أهدافك بدون زنّ أو ضغط.
             </p>
           </section>
 
@@ -906,12 +1024,11 @@ export default function App() {
             type="button"
             onClick={() => {
               updateState((s) => ({ ...s, onboarded: true }));
-              setTab('discover');
-              setActiveRound(1);
+              setTab('myself');
             }}
-            className="w-full min-h-[54px] rounded-xl bg-[#F5B700] hover:bg-amber-400 text-[#0B0F14] font-extrabold text-base shadow-lg shadow-amber-500/15 active:scale-[0.99] transition"
+            className="w-full min-h-[54px] rounded-xl bg-[#F5B700] hover:bg-amber-400 text-[#0B0F14] font-extrabold text-base shadow-lg shadow-amber-500/15"
           >
-            Start Discovery →
+            Open My Inner Mirror →
           </button>
           <button
             type="button"
@@ -926,10 +1043,8 @@ export default function App() {
   }
 
   const activeHelp = CONTEXT_HELP[tab];
-  const roundQuestions = DISCOVERY_QUESTIONS.filter((q) => q.round === activeRound);
-  const roundMeta = DISCOVERY_ROUNDS.find((r) => r.round === activeRound)!;
 
-  // ==================== MAIN 4-TAB ADAPTIVE HUB ====================
+  // ==================== MAIN 5-TAB ADAPTIVE HUB ====================
   return (
     <div className="min-h-screen bg-[#0B0F14] text-slate-100 tactical-grid flex flex-col">
       {/* Top Bar */}
@@ -958,7 +1073,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Context-Aware How to Use? Modal (Changes strictly per active tab!) */}
+      {/* Context-Aware How to Use? Modal (Adapts to all 5 tabs!) */}
       {helpOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-[400px] rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-4">
@@ -1003,7 +1118,7 @@ export default function App() {
           {/* ==================== TAB 1: TODAY ==================== */}
           {tab === 'today' && (
             <>
-              {/* Personalized Adaptive Goal & Discovery Banner */}
+              {/* Personalized Goal + WOOP Personal Contract Banner */}
               <section
                 className="rounded-2xl bg-[#131A22] border border-[#F5B700]/35 p-4 space-y-2.5"
                 dir="rtl"
@@ -1013,32 +1128,97 @@ export default function App() {
                     <Target className="w-4 h-4 shrink-0" />
                     <span className="text-xs font-bold">
                       {analysis.isComplete
-                        ? 'خطتك الشخصية النشطة'
-                        : `اكتشف ميولك وهدفك (${analysis.completedRoundsCount}/4 جولات)`}
+                        ? 'بوصلة هدفك اليوم'
+                        : `اكتشف ميولك (${analysis.completedRoundsCount}/4)`}
                     </span>
                   </div>
-                  {!analysis.isComplete && (
+                  {!analysis.isComplete ? (
                     <button
                       type="button"
                       onClick={() => {
                         setActiveRound(nextIncompleteRound);
-                        setTab('discover');
+                        handleSwitchTab('myself');
                       }}
                       className="min-h-[34px] px-3 rounded-lg bg-[#F5B700] text-[#0B0F14] text-xs font-extrabold whitespace-nowrap"
                     >
                       Start Round {nextIncompleteRound} →
                     </button>
-                  )}
+                  ) : !state.innerMirror.woopThenAr ? (
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchTab('myself')}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[11px] font-bold whitespace-nowrap"
+                    >
+                      Build WOOP Plan →
+                    </button>
+                  ) : null}
                 </div>
                 <p className="text-xs font-bold text-white leading-relaxed">
-                  {analysis.personalizedGoalBannerAr}
+                  {state.innerMirror.selfUtilityBridgeAr || analysis.personalizedGoalBannerAr}
                 </p>
-                {analysis.completedRoundsCount > 0 && (
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    {analysis.recommendedStudyPitchAr}
-                  </p>
+                {state.innerMirror.woopIfAr && state.innerMirror.woopThenAr ? (
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
+                    <strong>عهدي النهارده (WOOP):</strong> لو ({state.innerMirror.woopIfAr}) ← هعمل (
+                    {state.innerMirror.woopThenAr})
+                  </div>
+                ) : (
+                  analysis.completedRoundsCount > 0 && (
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      {analysis.recommendedStudyPitchAr}
+                    </p>
+                  )
                 )}
               </section>
+
+              {/* Living Adaptive Pivot Gate Member-Check (Day 3 / Day 7 / Day 14) */}
+              {activePivotGate && (
+                <section
+                  className="rounded-2xl bg-[#131A22] border border-sky-400/55 p-4 space-y-2.5"
+                  dir="rtl"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-sky-300" dir="ltr">
+                      {activePivotGate.gateLabel}
+                    </span>
+                    <span className="text-[10px] text-slate-400">تكييف تلقائي بموافقتك</span>
+                  </div>
+                  <h3 className="text-sm font-bold text-white">{activePivotGate.titleAr}</h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">{activePivotGate.reasonAr}</p>
+                  <div className="grid grid-cols-2 gap-2" dir="ltr">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateState((s) => ({
+                          ...s,
+                          ui: {
+                            ...s.ui,
+                            defaultBlockMin:
+                              activePivotGate.applyKey === 'default_2min' ? 2 : s.ui.defaultBlockMin,
+                            tone: activePivotGate.applyKey === 'calm_tone' ? 'calm' : s.ui.tone,
+                          },
+                          dismissedGateIds: [...s.dismissedGateIds, activePivotGate.id],
+                        }));
+                        flash('Adaptive rule applied ✓');
+                      }}
+                      className="min-h-[40px] rounded-xl bg-sky-500 text-[#0B0F14] font-extrabold text-xs"
+                    >
+                      {activePivotGate.actionLabelEn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateState((s) => ({
+                          ...s,
+                          dismissedGateIds: [...s.dismissedGateIds, activePivotGate.id],
+                        }))
+                      }
+                      className="min-h-[40px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-300 font-bold text-xs"
+                    >
+                      Not Now
+                    </button>
+                  </div>
+                </section>
+              )}
 
               {/* Weekly Progress Strip */}
               <div
@@ -1046,8 +1226,8 @@ export default function App() {
                 dir="rtl"
               >
                 <span className="text-xs text-slate-300">
-                  أيام المذاكرة هذا الأسبوع:{' '}
-                  <strong className="text-[#22C55E]">{safeZone.activeCount} من 5</strong> · النماذج:{' '}
+                  أيام هذا الأسبوع: <strong className="text-[#22C55E]">{safeZone.activeCount}/5</strong> ·
+                  النماذج:{' '}
                   <strong className="text-sky-300">
                     {totalCoverageStats.seen}/{totalCoverageStats.total}
                   </strong>
@@ -1068,7 +1248,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Victory Banner + 5-Second Post-Mission Reaction Feedback */}
+              {/* Victory Banner + 5-Second Post-Mission Feedback */}
               {recentDrop && (
                 <section
                   className="rounded-2xl bg-[#131A22] border border-[#22C55E]/70 p-4 space-y-3"
@@ -1094,11 +1274,10 @@ export default function App() {
                   <p className="text-xs text-slate-200 leading-relaxed">
                     الدرس: <strong>{getLessonTitle(recentDrop.subjectId, recentDrop.archetypeId)}</strong>
                   </p>
-
                   {!recentFeedbackSaved ? (
                     <div className="space-y-2 border-t border-[#24303F] pt-2.5">
                       <div className="text-xs font-bold text-amber-300">
-                        تقييم 5 ثواني: إيه رأيك في جلسة النهارده عشان نضبط الجاية؟
+                        تقييم ٥ ثواني: إيه رأيك في جلسة النهارده عشان نضبط الجاية؟
                       </div>
                       <div className="grid grid-cols-2 gap-2" dir="ltr">
                         {(
@@ -1121,14 +1300,12 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <p className="text-xs text-emerald-300">
-                      تم حفظ تقييمك وتحديث الخطة التكيفية ✓
-                    </p>
+                    <p className="text-xs text-emerald-300">تم حفظ تقييمك وتحديث الخطة التكيفية ✓</p>
                   )}
                 </section>
               )}
 
-              {/* Today's Mission Card */}
+              {/* Today's Mission Card (12-Min Standard + 2-Min Quick Start!) */}
               {activeDrop ? (
                 <section className="rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-4">
                   <div className="flex items-center justify-between">
@@ -1156,56 +1333,69 @@ export default function App() {
                     </h1>
                   </div>
 
-                  {/* 4-Page Flow Preview */}
                   <div
                     className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 space-y-1.5 text-xs text-slate-300"
                     dir="rtl"
                   >
                     <div className="text-[11px] font-bold text-slate-400">
-                      لما تضغط Start Mission هتمشي في 4 صفحات بالترتيب:
+                      ٤ صفحات واضحة بالترتيب (أو ابدأ بنسخة الدقيقتين لو مكسل):
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-amber-500/20 text-[#F5B700] text-[11px] font-bold flex items-center justify-center shrink-0">
-                        1
-                      </span>
-                      <span>اسمع الشرح وبص على السبورة (دقيقتين)</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-sky-500/20 text-[#38BDF8] text-[11px] font-bold flex items-center justify-center shrink-0">
-                        2
-                      </span>
-                      <span>حل 5 أسئلة تدريب متنوعة (5 أفكار امتحان + تلميح + شرح الصح والغلط)</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-[#22C55E] text-[11px] font-bold flex items-center justify-center shrink-0">
-                        3
-                      </span>
-                      <span>حل 5 أسئلة زي الامتحان الرسمي (والنتيجة في الآخر)</span>
-                    </div>
+                    <div>١) اسمع الشرح وبص على السبورة</div>
+                    <div>٢) حل أسئلة تدريب متنوعة بالتلميحات وشرح الصح والغلط</div>
+                    <div>٣) حل ٥ أسئلة زي النماذج الاسترشادية والنتيجة في الآخر</div>
                   </div>
 
                   <button
                     type="button"
-                    onClick={() => launchMission(activeDrop.subject, activeDrop.id, 12)}
-                    className="w-full min-h-[54px] rounded-xl bg-[#F5B700] hover:bg-amber-400 text-[#0B0F14] font-extrabold text-base flex items-center justify-center gap-2 shadow-lg shadow-amber-500/15 active:scale-[0.99] transition"
+                    onClick={() =>
+                      launchMission(activeDrop.subject, activeDrop.id, state.ui.defaultBlockMin)
+                    }
+                    className="w-full min-h-[54px] rounded-xl bg-[#F5B700] hover:bg-amber-400 text-[#0B0F14] font-extrabold text-base flex items-center justify-center gap-2 shadow-lg shadow-amber-500/15"
                   >
-                    <span>Start Mission</span>
+                    <span>
+                      {state.ui.defaultBlockMin === 2
+                        ? 'Start 2-Min Quick Start'
+                        : 'Start 12-Min Mission'}
+                    </span>
                     <ExternalLink className="w-4 h-4" />
                   </button>
 
-                  {altDrop && (
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => setSwapped((v) => !v)}
-                      className="w-full min-h-[44px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 text-xs font-semibold flex items-center justify-center gap-2"
+                      onClick={() =>
+                        launchMission(
+                          activeDrop.subject,
+                          activeDrop.id,
+                          state.ui.defaultBlockMin === 2 ? 12 : 2,
+                        )
+                      }
+                      className="min-h-[44px] px-2 rounded-xl bg-emerald-500/15 border border-emerald-500/45 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5"
                     >
-                      <RefreshCw className="w-3.5 h-3.5 text-slate-400" />
+                      <Zap className="w-3.5 h-3.5" />
                       <span>
-                        Change Subject →{' '}
-                        {SUBJECT_META[swapped ? primaryDrop!.subject : altDrop.subject].nameEn}
+                        {state.ui.defaultBlockMin === 2 ? 'Full 12-Min' : '2-Min Quick Start'}
                       </span>
                     </button>
-                  )}
+
+                    {altDrop && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const fromSub = activeDrop.subject;
+                          const toSub = swapped ? primaryDrop!.subject : altDrop.subject;
+                          logEventOnly('SUBJECT_SWAP', `${fromSub} -> ${toSub}`, toSub);
+                          setSwapped((v) => !v);
+                        }}
+                        className="min-h-[44px] px-2 rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-slate-400" />
+                        <span>
+                          Swap → {SUBJECT_META[swapped ? primaryDrop!.subject : altDrop.subject].nameEn}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </section>
               ) : (
                 <section
@@ -1220,10 +1410,10 @@ export default function App() {
                 </section>
               )}
 
-              {/* Rotating Daily Scholarship Document Check Card (Also mirrored in Dad Brief) */}
+              {/* Rotating Daily Scholarship Document Check */}
               {renderDailyDocCard()}
 
-              {/* 1-Tap Unified Offline Audio Manager (All 5 Study Apps) */}
+              {/* 1-Tap Unified 129-Clip Offline Audio Manager */}
               {renderOfflineAudioCard()}
 
               {/* Personalized Istanbul Intel Card */}
@@ -1239,16 +1429,23 @@ export default function App() {
                     </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        updateState((s) => ({
-                          ...s,
-                          tier2: {
-                            ...s.tier2,
-                            intelSkippedIds: [...s.tier2.intelSkippedIds, nextIstanbulCard.id],
-                          },
-                        }))
-                      }
-                      className="min-h-[36px] px-3 rounded-lg bg-[#0B0F14] border border-[#24303F] text-xs font-semibold text-slate-300"
+                      onClick={() => {
+                        updateState((s) => {
+                          const logged = appendBehavioralEvent(
+                            s,
+                            'TURKEY_CARD_SKIP',
+                            nextIstanbulCard.titleAr,
+                          );
+                          return {
+                            ...logged,
+                            tier2: {
+                              ...logged.tier2,
+                              intelSkippedIds: [...logged.tier2.intelSkippedIds, nextIstanbulCard.id],
+                            },
+                          };
+                        });
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#0B0F14] border border-[#24303F] text-xs font-semibold text-slate-300"
                     >
                       Skip
                     </button>
@@ -1263,16 +1460,38 @@ export default function App() {
             </>
           )}
 
-          {/* ==================== TAB 2: SUBJECTS & REAL QUESTION COVERAGE ==================== */}
+          {/* ==================== TAB 2: SUBJECTS (140-MARK 4-STATE MAP + 293 COUNTER) ==================== */}
           {tab === 'subjects' && (
             <section className="space-y-3">
-              {/* 1-Tap Unified Offline Audio Manager */}
+              {/* Verified Jan 2027 Exam Calendar Strip */}
+              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-3.5 space-y-2" dir="rtl">
+                <div className="flex items-center gap-1.5 text-[#F5B700]">
+                  <Calendar className="w-4 h-4" />
+                  <h2 className="text-xs font-bold">جدول امتحانات يناير ٢٠٢٧ (خطة التدرج العكسي)</h2>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                  <span className="px-2 py-1 rounded bg-[#0B0F14] border border-[#24303F] text-slate-300">
+                    ٣–٤ يناير: مستوى رفيع
+                  </span>
+                  <span className="px-2 py-1 rounded bg-[#0B0F14] border border-[#24303F] text-slate-400">
+                    ٧ يناير: إجازة
+                  </span>
+                  <span className="px-2 py-1 rounded bg-[#0B0F14] border border-[#24303F] text-slate-300">
+                    ١٤ يناير: دين
+                  </span>
+                  <span className="px-2 py-1 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 font-bold">
+                    ١٦ عربي(٤٠) · ١٧ دراسات(٢٠) · ١٨ إنجليزي(٣٠) · ٢٠ ماث(٣٠) · ٢١ ساينس(٢٠)
+                  </span>
+                </div>
+              </div>
+
+              {/* 1-Tap Offline Audio Manager */}
               {renderOfflineAudioCard()}
 
-              {/* Total Coverage Banner across all 293 Guiding Model questions */}
+              {/* Total Guiding Model Question Coverage Banner */}
               <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2.5">
                 <div className="flex items-center justify-between" dir="rtl">
-                  <h2 className="text-sm font-bold text-white">تغطية أسئلة النماذج الاسترشادية</h2>
+                  <h2 className="text-sm font-bold text-white">تغطية أسئلة النماذج الاسترشادية (٢٩٣)</h2>
                   <span className="font-mono-tabular text-xs font-bold text-[#F5B700]">
                     {totalCoverageStats.seen} / {totalCoverageStats.total}
                   </span>
@@ -1308,7 +1527,7 @@ export default function App() {
               {sectors.map((sec) => {
                 const cov = coverage[sec.subject];
                 const covPct = Math.round((cov.seen / Math.max(1, cov.total)) * 100);
-                const doneLessons = sec.touched + sec.soloPass + sec.delayedPass;
+                const conf = state.innerMirror.confidenceBySubject[sec.subject];
                 const bestItem = pickBestForSubject(items, sec.subject, today);
                 return (
                   <div
@@ -1317,26 +1536,36 @@ export default function App() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div dir="rtl">
-                        <div className="text-sm font-bold text-white">
-                          {SUBJECT_META[sec.subject].nameAr}
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-white">
+                            {SUBJECT_META[sec.subject].nameAr}
+                          </span>
+                          {typeof conf === 'number' && (
+                            <span
+                              className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono-tabular"
+                              dir="ltr"
+                            >
+                              Conf {conf}/10
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-400">
-                          {sec.marks} درجة · الامتحان {SUBJECT_META[sec.subject].examLabel} · باقي{' '}
-                          {sec.daysLeft} يوم
+                          {sec.marks} درجة · {SUBJECT_META[sec.subject].examLabel} · باقي {sec.daysLeft}{' '}
+                          يوم
                         </div>
                       </div>
                       {bestItem && (
                         <button
                           type="button"
                           onClick={() => launchMission(sec.subject, bestItem.id, 12)}
-                          className="min-h-[44px] px-4 rounded-xl bg-[#F5B700] text-[#0B0F14] text-xs font-bold whitespace-nowrap"
+                          className="min-h-[42px] px-3.5 rounded-xl bg-[#F5B700] text-[#0B0F14] text-xs font-bold whitespace-nowrap"
                         >
                           Start Lesson →
                         </button>
                       )}
                     </div>
 
-                    {/* Exact Per-Subject Guiding Model Question Counters */}
+                    {/* Exact Question Coverage Counters */}
                     <div className="grid grid-cols-4 gap-1.5 text-center">
                       <div className="rounded-lg bg-[#0B0F14] border border-[#24303F] py-1.5">
                         <div className="text-[10px] text-slate-400">Total</div>
@@ -1364,6 +1593,14 @@ export default function App() {
                       </div>
                     </div>
 
+                    {/* Stage-2 4-State Mastery Breakdown (Untouched / Touched / Solo / Delayed 48h) */}
+                    <div className="flex items-center justify-between text-[10px] font-semibold bg-[#0B0F14] border border-[#24303F] rounded-lg px-2.5 py-1.5">
+                      <span className="text-slate-400">Untouched: {sec.untouched}</span>
+                      <span className="text-sky-300">Touched: {sec.touched}</span>
+                      <span className="text-amber-300">Solo: {sec.soloPass}</span>
+                      <span className="text-emerald-400">Delayed 48h: {sec.delayedPass}</span>
+                    </div>
+
                     {bestItem && (
                       <div
                         className="text-xs text-slate-300 bg-[#0B0F14] border border-[#24303F] rounded-lg px-3 py-2"
@@ -1380,258 +1617,82 @@ export default function App() {
                         style={{ width: `${covPct}%` }}
                       />
                     </div>
-
-                    <div className="flex items-center justify-between text-[11px] text-slate-400" dir="rtl">
-                      <span>تغطية الأسئلة: {covPct}%</span>
-                      <span>
-                        الدروس المفتوحة: {doneLessons} من {sec.totalItems}
-                      </span>
-                    </div>
                   </div>
                 );
               })}
             </section>
           )}
 
-          {/* ==================== TAB 3: DISCOVER (4-ROUND ADAPTIVE ENGINE) ==================== */}
-          {tab === 'discover' && (
-            <section className="space-y-4">
-              {/* Live Analyzed Profile & Personalized Scholarship Plan (appears once >=1 round is saved) */}
-              {analysis.completedRoundsCount > 0 && (
-                <div
-                  className="rounded-2xl bg-[#131A22] border border-emerald-500/45 p-4 space-y-3"
-                  dir="rtl"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-emerald-400">
-                      <Sparkles className="w-4 h-4 shrink-0" />
-                      <h2 className="text-sm font-bold">
-                        تحليل ميولك وخطتك التكيفية ({analysis.completedRoundsCount}/4)
-                      </h2>
-                    </div>
-                    {state.tier2.profileConfirmed && (
-                      <span className="text-[10px] font-bold text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded">
-                        Confirmed ✓
-                      </span>
-                    )}
-                  </div>
-
-                  {analysis.topInclinations.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-bold text-slate-400">أقوى ميولك العملية:</div>
-                      {analysis.topInclinations.map((inc) => (
-                        <div key={inc.key} className="space-y-1">
-                          <div className="flex items-center justify-between text-xs text-white font-semibold">
-                            <span>{inc.labelAr}</span>
-                            <span className="font-mono-tabular text-[#F5B700]">{inc.pct}%</span>
-                          </div>
-                          <div className="h-1.5 rounded-full bg-[#0B0F14] overflow-hidden">
-                            <div
-                              className="h-full bg-[#F5B700]"
-                              style={{ width: `${Math.min(100, inc.pct)}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 space-y-1.5 text-xs">
-                    <div>
-                      <span className="text-slate-400">هدفك: </span>
-                      <strong className="text-white">{analysis.statedGoalAr}</strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">العائق الأساسي: </span>
-                      <span className="text-amber-300">{analysis.mainBlockerAr}</span>
-                    </div>
-                    {analysis.topValuesAr.length > 0 && (
-                      <div>
-                        <span className="text-slate-400">أهم قيمك: </span>
-                        <span className="text-sky-300">{analysis.topValuesAr.join(' · ')}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {state.tier2.turkeyBranch !== 'C_muted' && (
-                    <div className="rounded-xl bg-sky-500/10 border border-sky-500/35 p-3 space-y-1 text-xs">
-                      <div className="font-bold text-sky-300">
-                        إزاي منحة تركيا بتخدم ميولك وأهدافك؟
-                      </div>
-                      <p className="text-slate-200 leading-relaxed">
-                        {analysis.personalizedTurkeyBridgeAr}
-                      </p>
-                    </div>
-                  )}
-
-                  {!state.tier2.profileConfirmed && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        updateState((s) => ({
-                          ...s,
-                          tier2: { ...s.tier2, profileConfirmed: true },
-                        }));
-                        flash('Profile confirmed!');
-                      }}
-                      className="w-full min-h-[42px] rounded-xl bg-emerald-500 text-[#0B0F14] font-extrabold text-xs"
-                    >
-                      Profile Fits Me ✓
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* 4-Round Selector Strip */}
-              <div className="grid grid-cols-4 gap-1.5">
-                {DISCOVERY_ROUNDS.map((r) => {
-                  const done = state.tier2.discovery.completedRounds.includes(r.round);
-                  const active = activeRound === r.round;
-                  return (
-                    <button
-                      key={r.round}
-                      type="button"
-                      onClick={() => setActiveRound(r.round)}
-                      className={`min-h-[44px] rounded-xl border text-xs font-bold flex flex-col items-center justify-center px-1 transition ${
-                        active
-                          ? 'bg-[#F5B700] text-[#0B0F14] border-[#F5B700]'
-                          : done
-                            ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                            : 'bg-[#131A22] border-[#24303F] text-slate-300'
-                      }`}
-                    >
-                      <span>Round {r.round}</span>
-                      <span className="text-[10px] opacity-85">{done ? 'Done ✓' : 'Open'}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Active Round Questions */}
-              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-4" dir="rtl">
-                <div className="space-y-1 border-b border-[#24303F] pb-3">
-                  <div className="text-[11px] font-bold text-[#F5B700]" dir="ltr">
-                    {roundMeta.titleEn}
-                  </div>
-                  <h3 className="text-base font-bold text-white">{roundMeta.titleAr}</h3>
-                  <p className="text-xs text-slate-400">{roundMeta.subtitleAr}</p>
-                </div>
-
-                {roundQuestions.map((q) => {
-                  const picked = state.tier2.discovery.answers[q.id] ?? [];
-                  return (
-                    <div key={q.id} className="space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="text-xs font-bold text-slate-100 leading-relaxed">
-                          {q.promptAr}
-                        </p>
-                        {q.multiSelect && (
-                          <span className="text-[10px] font-bold text-sky-300 bg-sky-500/15 px-2 py-0.5 rounded shrink-0">
-                            {picked.length}/{q.multiSelect}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="space-y-1.5">
-                        {q.options.map((opt) => {
-                          const isSelected = picked.includes(opt.id);
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => toggleDiscoveryOption(q.id, opt.id, q.multiSelect)}
-                              className={`w-full min-h-[44px] rounded-xl border px-3 py-2 text-right text-xs font-semibold transition ${
-                                isSelected
-                                  ? 'bg-[#F5B700]/15 border-[#F5B700] text-white'
-                                  : 'bg-[#0B0F14] border-[#24303F] text-slate-300 hover:border-slate-500'
-                              }`}
-                            >
-                              {opt.labelAr}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {q.allowCustomText && (
-                        <input
-                          type="text"
-                          value={state.tier2.discovery.customGoalText ?? ''}
-                          placeholder={q.customPlaceholderAr}
-                          onChange={(e) =>
-                            updateState((s) => ({
-                              ...s,
-                              tier2: {
-                                ...s.tier2,
-                                discovery: {
-                                  ...s.tier2.discovery,
-                                  customGoalText: e.target.value,
-                                },
-                              },
-                            }))
-                          }
-                          className="w-full min-h-[48px] rounded-xl bg-[#0B0F14] border border-[#24303F] focus:border-[#F5B700] focus:outline-none px-3.5 py-2 text-base text-white placeholder:text-slate-500"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  onClick={() => saveDiscoveryRound(activeRound)}
-                  className="w-full min-h-[50px] rounded-xl bg-[#F5B700] hover:bg-amber-400 text-[#0B0F14] font-extrabold text-sm"
-                >
-                  Save Round {activeRound}
-                </button>
-              </div>
-
-              {/* Quick Turkey Autonomy Switch */}
-              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-2.5" dir="rtl">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-white">حالة كروت منحة تركيا</h3>
-                  <span className="text-[10px] font-semibold text-slate-400">
-                    {isPostExam ? 'Post-Exam Mode' : 'Pre-Exam Mode'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5" dir="ltr">
-                  {(
-                    [
-                      ['A_curious', 'Interested'],
-                      ['B_ambivalent', 'Undecided'],
-                      ['C_muted', 'Hide Turkey'],
-                    ] as Array<[TurkeyBranch, string]>
-                  ).map(([val, btnEn]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => {
-                        updateState((s) => ({
-                          ...s,
-                          tier2: { ...s.tier2, turkeyBranch: val },
-                        }));
-                        flash('Updated');
-                      }}
-                      className={`min-h-[40px] rounded-xl text-xs font-bold border ${
-                        state.tier2.turkeyBranch === val
-                          ? 'bg-[#F5B700] text-[#0B0F14] border-[#F5B700]'
-                          : 'bg-[#0B0F14] border-[#24303F] text-slate-300'
-                      }`}
-                    >
-                      {btnEn}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </section>
+          {/* ==================== TAB 3: MYSELF (INNER MIRROR + DISCOVERY + WOOP) ==================== */}
+          {tab === 'myself' && (
+            <InnerMirrorTab
+              state={state}
+              analysis={analysis}
+              activeRound={activeRound}
+              setActiveRound={setActiveRound}
+              onToggleOption={toggleDiscoveryOption}
+              onUpdateCustomGoal={(val) =>
+                updateState((s) => ({
+                  ...s,
+                  tier2: {
+                    ...s.tier2,
+                    discovery: { ...s.tier2.discovery, customGoalText: val },
+                  },
+                }))
+              }
+              onSaveRound={saveDiscoveryRound}
+              onConfirmProfile={() => {
+                updateState((s) => ({
+                  ...s,
+                  tier2: { ...s.tier2, profileConfirmed: true },
+                }));
+                flash('Profile confirmed ✓');
+              }}
+              onSaveInnerMirror={handleSaveInnerMirror}
+              onFlash={flash}
+            />
           )}
 
-          {/* ==================== TAB 4: DAD BRIEF, DOCS & TELEGRAM SYNC ==================== */}
+          {/* ==================== TAB 4: TURKEY 2027 CAMP ==================== */}
+          {tab === 'turkey' && (
+            <TurkeyCampTab
+              state={state}
+              isPostExam={isPostExam}
+              onSetBranch={(branch) => {
+                updateState((s) => {
+                  const logged = appendBehavioralEvent(s, 'TURKEY_PILLAR_SET', `Branch -> ${branch}`);
+                  return {
+                    ...logged,
+                    tier2: { ...logged.tier2, turkeyBranch: branch },
+                  };
+                });
+                flash('Turkey preference updated');
+              }}
+              onUpdateCamp={handleUpdateTurkeyCamp}
+              onLogOnly={(t, d) => logEventOnly(t, d)}
+              onSkipIntel={(cardId) => {
+                updateState((s) => {
+                  const logged = appendBehavioralEvent(s, 'TURKEY_CARD_SKIP', cardId);
+                  return {
+                    ...logged,
+                    tier2: {
+                      ...logged.tier2,
+                      intelSkippedIds: Array.from(new Set([...logged.tier2.intelSkippedIds, cardId])),
+                    },
+                  };
+                });
+                flash('Card skipped');
+              }}
+              onFlash={flash}
+            />
+          )}
+
+          {/* ==================== TAB 5: DAD BRIEF, DOCS & BEHAVIORAL LOG ==================== */}
           {tab === 'dad' && (
             <section className="space-y-4" dir="rtl">
-              {/* Rotating Daily Scholarship Document Check Card (Mirrored from Today!) */}
               {renderDailyDocCard()}
 
-              {/* Full 8-Document Expandable Checklist */}
+              {/* Full 8-Document Checklist */}
               <div className="rounded-2xl bg-[#131A22] border border-[#24303F] overflow-hidden">
                 <button
                   type="button"
@@ -1671,6 +1732,7 @@ export default function App() {
                                 ? 'bg-emerald-500 text-[#0B0F14]'
                                 : 'bg-[#131A22] border border-[#24303F] text-slate-300'
                             }`}
+                            dir="ltr"
                           >
                             {isReady ? 'Ready ✓' : 'Mark Ready'}
                           </button>
@@ -1688,11 +1750,8 @@ export default function App() {
                   <span className="font-mono-tabular text-[11px] text-slate-400">{today}</span>
                 </div>
 
-                {/* Transparent Auto-Sync & Unique Message Code Status */}
                 <div className="rounded-xl bg-[#0B0F14] border border-sky-500/30 px-3 py-2 text-[11px] text-slate-300 flex items-center justify-between gap-2">
-                  <span>
-                    إرسال فوري + تأكيد يومي 9 مساءً (بدون درجات أو أخطاء)
-                  </span>
+                  <span>إرسال فوري + تأكيد يومي ٩ مساءً</span>
                   <span className="font-mono-tabular text-[10px] font-bold text-sky-300 shrink-0" dir="ltr">
                     {state.sync.lastMsgCode
                       ? `${state.sync.lastMsgCode} · ${state.sync.lastSyncStatus === 'synced' ? 'Synced ✓' : 'Pending'}`
@@ -1736,12 +1795,10 @@ export default function App() {
                     type="button"
                     disabled={sendingKind !== null}
                     onClick={() => handleTelegramSend('daily_brief', brief.plainText)}
-                    className="w-full min-h-[48px] rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-2"
+                    className="w-full min-h-[46px] rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-2"
                   >
                     <Send className="w-4 h-4" />
-                    <span>
-                      {sendingKind === 'daily_brief' ? 'Sending...' : 'Send via Telegram'}
-                    </span>
+                    <span>{sendingKind === 'daily_brief' ? 'Sending...' : 'Send via Telegram'}</span>
                   </button>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -1752,10 +1809,6 @@ export default function App() {
                         if (navigator.share) {
                           try {
                             await navigator.share({ title: 'Super Aser Summary', text });
-                            updateState((s) => ({
-                              ...s,
-                              briefSentDays: Array.from(new Set([...s.briefSentDays, today])),
-                            }));
                             flash('Summary shared!');
                             return;
                           } catch {
@@ -1764,7 +1817,7 @@ export default function App() {
                         }
                         window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
                       }}
-                      className="min-h-[44px] rounded-xl bg-[#22C55E] text-[#0B0F14] font-bold text-xs flex items-center justify-center gap-1.5"
+                      className="min-h-[42px] rounded-xl bg-[#22C55E] text-[#0B0F14] font-bold text-xs flex items-center justify-center gap-1.5"
                     >
                       <Send className="w-3.5 h-3.5" />
                       <span>Send via WhatsApp</span>
@@ -1779,7 +1832,7 @@ export default function App() {
                           flash('Copy manually');
                         }
                       }}
-                      className="min-h-[44px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5"
+                      className="min-h-[42px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       <span>Copy Summary</span>
@@ -1788,21 +1841,22 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Closed-Loop Cycle Analysis Dossier (For Father + Antigravity Cycle 2 Evolution) */}
-              <div className="rounded-2xl bg-[#131A22] border border-amber-500/35 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-bold text-[#F5B700]">
-                    تقرير تحليل الميول والدورة التكيفية
-                  </h2>
-                  <span className="text-[11px] font-bold text-slate-400">
-                    {analysis.completedRoundsCount}/4 Rounds
+              {/* Full 10-Section Behavioral Log & Cycle Analysis Dossier */}
+              <div className="rounded-2xl bg-[#131A22] border border-amber-500/40 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[#F5B700]">
+                    <Activity className="w-4 h-4" />
+                    <h2 className="text-sm font-bold">التقرير السلوكي التفصيلي (Log + تحليل)</h2>
+                  </div>
+                  <span className="text-[11px] font-mono-tabular text-slate-400" dir="ltr">
+                    {state.behavioralLog.length} events
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  التقرير ده بيجمع نتائج جولات الاستكشاف، تغطية النماذج الاسترشادية (293 سؤال)، وحالة
-                  الأوراق عشان نبعتها لبابا ونطوّر بيها الخطة التكيفية في الدورة الجاية.
+                  يحتوي على مرآة الذات (`Possible Selves` و`WOOP`) + كارت الشراكة + جاهزية تركيا `/10` +
+                  تغطية الـ ٢٩٣ سؤال + **السجل الزمني السلوكي للتفاعلات** مقسّماً تلقائياً على تليجرام.
                 </p>
-                <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 text-[11px] text-slate-200 whitespace-pre-line leading-relaxed max-h-44 overflow-y-auto">
+                <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 text-[11px] text-slate-200 whitespace-pre-line leading-relaxed max-h-56 overflow-y-auto">
                   {fullAnalysisText}
                 </div>
                 <div className="grid grid-cols-2 gap-2" dir="ltr">
@@ -1813,16 +1867,14 @@ export default function App() {
                     className="min-h-[44px] rounded-xl bg-[#F5B700] text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-1.5"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>
-                      {sendingKind === 'cycle_analysis' ? 'Sending...' : 'Send Analysis'}
-                    </span>
+                    <span>{sendingKind === 'cycle_analysis' ? 'Sending...' : 'Send Full Log'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(fullAnalysisText);
-                        flash('Full Cycle Analysis copied!');
+                        flash('Full Behavioral Log copied!');
                       } catch {
                         flash('Copy failed');
                       }
@@ -1830,7 +1882,7 @@ export default function App() {
                     className="min-h-[44px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Analysis</span>
+                    <span>Copy Full Log</span>
                   </button>
                 </div>
               </div>
@@ -1846,11 +1898,7 @@ export default function App() {
                     <Settings className="w-4 h-4 text-slate-400" />
                     <span>Privacy &amp; Advanced Options</span>
                   </span>
-                  {advancedOpen ? (
-                    <ChevronUp className="w-4 h-4" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4" />
-                  )}
+                  {advancedOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 </button>
 
                 {advancedOpen && (
@@ -1929,14 +1977,15 @@ export default function App() {
         </div>
       </main>
 
-      {/* Bottom 4-Tab Bar — 100% English Buttons */}
-      <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0B0F14]/95 backdrop-blur border-t border-[#24303F] px-2 pt-1.5 pb-[calc(8px+env(safe-area-inset-bottom))]">
-        <div className="max-w-[430px] mx-auto grid grid-cols-4 gap-1">
+      {/* Clean 5-Tab Bottom Navigation — 100% English Labels */}
+      <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0B0F14]/95 backdrop-blur border-t border-[#24303F] px-1.5 pt-1.5 pb-[calc(8px+env(safe-area-inset-bottom))]">
+        <div className="max-w-[430px] mx-auto grid grid-cols-5 gap-1">
           {(
             [
               ['today', 'Today', Crosshair],
               ['subjects', 'Subjects', BookOpen],
-              ['discover', 'Discover', Sparkles],
+              ['myself', 'Myself', Sparkles],
+              ['turkey', 'Turkey', Compass],
               ['dad', 'Dad Brief', Shield],
             ] as const
           ).map(([id, label, Icon]) => {
@@ -1945,13 +1994,13 @@ export default function App() {
               <button
                 key={id}
                 type="button"
-                onClick={() => setTab(id)}
+                onClick={() => handleSwitchTab(id)}
                 className={`min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition ${
                   active ? 'text-[#F5B700] bg-[#131A22]' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 <Icon className="w-4 h-4" />
-                <span className="text-[11px] font-semibold">{label}</span>
+                <span className="text-[10px] font-semibold">{label}</span>
               </button>
             );
           })}
