@@ -73,13 +73,23 @@ async function listKeysInDb(dbName: string): Promise<Set<string>> {
 
 async function putClipInDb(dbName: string, key: string, blob: Blob): Promise<void> {
   if (!key || !blob || blob.size <= 256) return;
+  let data: ArrayBuffer | null = null;
+  try {
+    data = await blob.arrayBuffer();
+  } catch {
+    data = null;
+  }
+  const contentType =
+    blob.type && blob.type !== 'application/octet-stream' ? blob.type : 'audio/mp4';
+  const normalizedBlob = data ? new Blob([data], { type: contentType }) : blob;
   const db = await openSubjectDb(dbName);
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     tx.objectStore(STORE_NAME).put({
       key,
-      blob,
-      contentType: blob.type || 'audio/mpeg',
+      data,
+      blob: normalizedBlob,
+      contentType,
       savedAt: Date.now(),
     });
     tx.oncomplete = () => resolve();
