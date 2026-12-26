@@ -26,11 +26,13 @@ import {
   type TurkeyQGroup,
 } from '../aser/turkeyCampData';
 
-type CampView = 'lab' | 'rubric' | 'bank' | 'weeks' | 'intel';
+export type CampView = 'lab' | 'rubric' | 'bank' | 'weeks' | 'intel';
 
 interface Props {
   state: HubState;
   isPostExam: boolean;
+  view: CampView;
+  setView: (v: CampView) => void;
   onSetBranch: (branch: TurkeyBranch) => void;
   onUpdateCamp: (
     nextCamp: TurkeyCampState,
@@ -46,13 +48,14 @@ interface Props {
 export const TurkeyCampTab: React.FC<Props> = ({
   state,
   isPostExam,
+  view,
+  setView,
   onSetBranch,
   onUpdateCamp,
   onLogOnly,
   onSkipIntel,
   onFlash,
 }) => {
-  const [view, setView] = useState<CampView>('lab');
   const [qGroup, setQGroup] = useState<TurkeyQGroup>('awareness');
   const [openFearId, setOpenFearId] = useState<string | null>(
     (state.tier2.discovery.answers.r4_fears ?? [])[0] ?? 'fear_interview',

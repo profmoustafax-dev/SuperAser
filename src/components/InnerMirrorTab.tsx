@@ -11,7 +11,7 @@ import {
 import type { BehavioralEventType, HubState, InnerMirrorState } from '../aser/hubStore';
 import { SUBJECT_META } from '../aser/triage';
 
-type MirrorView = 'radar' | 'rounds' | 'selves' | 'woop' | 'confidence';
+export type MirrorView = 'radar' | 'rounds' | 'selves' | 'woop' | 'confidence';
 
 const HELP_CHIPS_AR = [
   'يثق فيّ ويسيبني أختار ميعاد مذاكرتي بنفسي',
@@ -46,6 +46,8 @@ const WOOP_PRESETS = [
 interface Props {
   state: HubState;
   analysis: AserAnalysisReport;
+  view: MirrorView;
+  setView: (v: MirrorView) => void;
   activeRound: 1 | 2 | 3 | 4;
   setActiveRound: (r: 1 | 2 | 3 | 4) => void;
   onToggleOption: (questionId: string, optionId: string, multiSelect?: number) => void;
@@ -157,6 +159,8 @@ const RadarChartSvg: React.FC<{ analysis: AserAnalysisReport }> = ({ analysis })
 export const InnerMirrorTab: React.FC<Props> = ({
   state,
   analysis,
+  view,
+  setView,
   activeRound,
   setActiveRound,
   onToggleOption,
@@ -166,9 +170,6 @@ export const InnerMirrorTab: React.FC<Props> = ({
   onSaveInnerMirror,
   onFlash,
 }) => {
-  const [view, setView] = useState<MirrorView>(
-    analysis.completedRoundsCount >= 4 ? 'radar' : 'rounds',
-  );
   const [draftMirror, setDraftMirror] = useState<InnerMirrorState>(state.innerMirror);
 
   const roundQuestions = DISCOVERY_QUESTIONS.filter((q) => q.round === activeRound);

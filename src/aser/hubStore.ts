@@ -32,6 +32,19 @@ export interface SubjectCoverage {
   seen: number;
   correct: number;
   unseenLeft: number;
+  repeated2x: number;
+  repeated3xPlus: number;
+}
+
+export interface HelpLogEntry {
+  ts: string;
+  day: string;
+  time: string;
+  screen: string;
+  category: 'question' | 'bug' | 'suggestion';
+  userText: string;
+  assistantReply: string;
+  viaVoice?: boolean;
 }
 
 export interface MissionFeedbackEntry {
@@ -76,7 +89,8 @@ export type BehavioralEventType =
   | 'PLAN_B_VIEW'
   | 'DOC_READY'
   | 'DOC_NOT_YET'
-  | 'AUDIO_DOWNLOAD';
+  | 'AUDIO_DOWNLOAD'
+  | 'HELP_CHAT';
 
 export interface BehavioralEvent {
   ts: string; // ISO
@@ -141,6 +155,7 @@ export interface HubState {
   innerMirror: InnerMirrorState;
   turkeyCamp: TurkeyCampState;
   behavioralLog: BehavioralEvent[];
+  helpLog: HelpLogEntry[];
   dismissedGateIds: string[];
   sync: {
     rev: number;
@@ -326,6 +341,7 @@ function defaultState(): HubState {
       graduateQuestions: [],
     },
     behavioralLog: [],
+    helpLog: [],
     dismissedGateIds: [],
     sync: {
       rev: 0,
@@ -396,6 +412,7 @@ export function loadHubState(): HubState {
           : [],
       },
       behavioralLog: Array.isArray(parsed.behavioralLog) ? parsed.behavioralLog : [],
+      helpLog: Array.isArray(parsed.helpLog) ? parsed.helpLog : [],
       dismissedGateIds: Array.isArray(parsed.dismissedGateIds) ? parsed.dismissedGateIds : [],
       sync: {
         rev: typeof parsed.sync?.rev === 'number' ? parsed.sync.rev : 0,
@@ -582,9 +599,11 @@ export function summarizeBehavioralPatterns(log: BehavioralEvent[], state: HubSt
   return lines;
 }
 
-/** Read real per-subject Guiding Model question coverage from shared same-origin localStorage. */
+/** Read real per-subject Guiding Model question coverage + 2x / 3x+ repetition counts. */
 export function readQuestionCoverage(): Record<SubjectId, SubjectCoverage> {
-  let stored: Partial<Record<SubjectId, { seen?: string[]; correct?: string[] }>> = {};
+  let stored: Partial<
+    Record<SubjectId, { seen?: string[]; correct?: string[]; counts?: Record<string, number> }>
+  > = {};
   try {
     const raw = localStorage.getItem(QCOVERAGE_KEY);
     if (raw) stored = JSON.parse(raw);
@@ -600,7 +619,9 @@ export function readQuestionCoverage(): Record<SubjectId, SubjectCoverage> {
     const entry = stored[s];
     const seenSet = new Set<string>(Array.isArray(entry?.seen) ? entry.seen : []);
     const correctSet = new Set<string>(Array.isArray(entry?.correct) ? entry.correct : []);
-    // Also union any seen practice IDs recorded before this upgrade
+    const counts: Record<string, number> =
+      entry?.counts && typeof entry.counts === 'object' ? entry.counts : {};
+
     try {
       const legacyRaw = localStorage.getItem(`sa_seen_p_${s}`);
       if (legacyRaw) {
@@ -614,6 +635,14 @@ export function readQuestionCoverage(): Record<SubjectId, SubjectCoverage> {
     } catch {
       /* ignore */
     }
+
+    let repeated2x = 0;
+    let repeated3xPlus = 0;
+    for (const val of Object.values(counts)) {
+      if (val === 2) repeated2x += 1;
+      else if (val >= 3) repeated3xPlus += 1;
+    }
+
     const seen = Math.min(total, seenSet.size);
     const correct = Math.min(seen, correctSet.size);
     result[s] = {
@@ -621,6 +650,8 @@ export function readQuestionCoverage(): Record<SubjectId, SubjectCoverage> {
       seen,
       correct,
       unseenLeft: Math.max(0, total - seen),
+      repeated2x,
+      repeated3xPlus,
     };
   }
   return result;
@@ -829,13 +860,15 @@ export function buildFullCycleAnalysisReport(
   const totalSeen = subjects.reduce((acc, s) => acc + coverage[s].seen, 0);
   const totalCorrect = subjects.reduce((acc, s) => acc + coverage[s].correct, 0);
   const totalUnseen = subjects.reduce((acc, s) => acc + coverage[s].unseenLeft, 0);
+  const totalRep2x = subjects.reduce((acc, s) => acc + coverage[s].repeated2x, 0);
+  const totalRep3x = subjects.reduce((acc, s) => acc + coverage[s].repeated3xPlus, 0);
   const totalPct = Math.round((totalSeen / Math.max(1, totalQuestions)) * 100);
 
   const covLines = subjects.map((s) => {
     const c = coverage[s];
     const pct = Math.round((c.seen / Math.max(1, c.total)) * 100);
     const blocks = state.blocksBySubject[s] ?? 0;
-    return `  • ${SUBJECT_META[s].nameAr} (${SUBJECT_META[s].nameEn}): شاف ${c.seen}/${c.total} (${pct}%) | صح ${c.correct} | متبقي ${c.unseenLeft} | دروس مكتملة ${blocks}`;
+    return `  • ${SUBJECT_META[s].nameAr} (${SUBJECT_META[s].nameEn}): شاف ${c.seen}/${c.total} (${pct}%) | صح ${c.correct} | متبقي ${c.unseenLeft} | تكرار ٢×=${c.repeated2x} | تكرار ٣×+=${c.repeated3xPlus} | دروس ${blocks}`;
   });
 
   // Recent studied lessons breakdown (last 6 events)
@@ -939,7 +972,7 @@ export function buildFullCycleAnalysisReport(
     `📌 ٥) التفسير السلوكي التلقائي لتفاعلات آسر (السلوك أهم من الاستبيان):`,
     ...behavioralInsights,
     ``,
-    `📌 ٦) تغطية النماذج الاسترشادية (${totalSeen}/${totalQuestions} سؤال = ${totalPct}% · صح ${totalCorrect} · متبقي ${totalUnseen}):`,
+    `📌 ٦) تغطية النماذج الاسترشادية (${totalSeen}/${totalQuestions} سؤال = ${totalPct}% · صح ${totalCorrect} · متبقي ${totalUnseen} · تكرار ٢×=${totalRep2x} · تكرار ٣×+=${totalRep3x}):`,
     ...covLines,
     `  • أيام المذاكرة النشطة: ${state.activeDays.length} يوم · إجمالي وقت المذاكرة: ${totalMinutes} دقيقة`,
     `  • تقييم الـ ٥ ثواني: مناسب=${fbCounts.just_right} | تقيل=${fbCounts.too_heavy} | سهل=${fbCounts.too_easy} | محتاج توضيح=${fbCounts.confusing}`,
@@ -954,7 +987,18 @@ export function buildFullCycleAnalysisReport(
     `📌 ٩) سجل التفاعلات السلوكية الزمني الكامل (${recentLogLines.length} حدث — Behavioral Log):`,
     ...(recentLogLines.length > 0 ? recentLogLines : ['  • لا توجد أحداث مسجلة بعد.']),
     ``,
-    `📌 ١٠) إجابات الجولة الأولى بالتفصيل:`,
+    `📌 ١٠) سجل المساعدة والشكاوى والمقترحات (${state.helpLog.length} رسالة — Help & Feedback Log):`,
+    ...(state.helpLog.length > 0
+      ? state.helpLog
+          .slice()
+          .reverse()
+          .map(
+            (h) =>
+              `  [${h.day} ${h.time}] (${h.category.toUpperCase()}${h.viaVoice ? '/VOICE' : ''} @ ${h.screen}) س: ${h.userText}\n     ↳ ج: ${h.assistantReply}`,
+          )
+      : ['  • لا توجد رسائل مساعدة أو شكاوى أو مقترحات مسجلة بعد.']),
+    ``,
+    `📌 ١١) إجابات الجولة الأولى بالتفصيل:`,
     ...r1Lines,
     ``,
     `━━━━━━━━━━━━━━━━━━`,
@@ -972,6 +1016,7 @@ export function buildFullCycleAnalysisReport(
         coverage,
         docsReady: state.docsState.readyIds,
         feedbackCounts: fbCounts,
+        helpLogCount: state.helpLog.length,
         totalEvents: state.behavioralLog.length,
       },
       null,

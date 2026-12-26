@@ -15,6 +15,7 @@ import {
   HelpCircle,
   Loader2,
   Lock,
+  MessageCircle,
   RefreshCw,
   Send,
   Settings,
@@ -71,17 +72,20 @@ import {
   readQuestionCoverage,
   saveHubState,
   sendReportToBackend,
+  timeNowCairo,
   wipeTier2Vault,
   type AserRequestId,
   type BehavioralEventType,
+  type HelpLogEntry,
   type HubState,
   type InnerMirrorState,
   type MissionFeedbackRating,
   type TurkeyBranch,
   type TurkeyCampState,
 } from './aser/hubStore';
-import { InnerMirrorTab } from './components/InnerMirrorTab';
-import { TurkeyCampTab } from './components/TurkeyCampTab';
+import { HelpCenterModal } from './components/HelpCenterModal';
+import { InnerMirrorTab, type MirrorView } from './components/InnerMirrorTab';
+import { TurkeyCampTab, type CampView } from './components/TurkeyCampTab';
 
 type Tab = 'today' | 'subjects' | 'myself' | 'turkey' | 'dad';
 
@@ -91,42 +95,59 @@ function getLessonTitle(subject: SubjectId, id: string): string {
   return LESSON_TITLES[`${subject}:${id}`] ?? `${SUBJECT_META[subject].nameAr}`;
 }
 
+type ScreenKey =
+  | 'today'
+  | 'subjects'
+  | 'myself:radar'
+  | 'myself:rounds'
+  | 'myself:selves'
+  | 'myself:woop'
+  | 'myself:confidence'
+  | 'turkey:lab'
+  | 'turkey:rubric'
+  | 'turkey:bank'
+  | 'turkey:weeks'
+  | 'turkey:intel'
+  | 'dad';
+
 const CONTEXT_HELP: Record<
-  Tab,
-  { titleEn: string; bullets: Array<{ label: string; color: string; text: string }> }
+  ScreenKey,
+  { screenEn: string; titleEn: string; bullets: Array<{ label: string; color: string; text: string }> }
 > = {
   today: {
+    screenEn: 'Today',
     titleEn: 'How to Use · Today',
     bullets: [
       {
         label: '1) Start 12-Min / 2-Min Quick Start:',
         color: 'text-[#F5B700]',
-        text: 'لو جاهز اضغط Start 12-Min Mission. ولو مكسل أو راجع بعد راحة اضغط 2-Min Quick Start عشان تكسر الحاجز في دقيقتين بس!',
+        text: 'لو جاهز اضغط Start 12-Min Mission. ولو مكسل اضغط 2-Min Quick Start عشان تكسر الحاجز في دقيقتين بس!',
       },
       {
         label: '2) Download All Audio:',
         color: 'text-[#38BDF8]',
-        text: 'ضغطة واحدة تنزل كل تسجيلات الـ ٥ مواد (١٢٩ تسجيل) على الموبايل وتشتغل أوفلاين في كل التطبيقات.',
+        text: 'ضغطة واحدة تنزل الـ ١٢٩ تسجيل للـ ٥ مواد وتشتغل أوفلاين في كل التطبيقات تلقائياً.',
       },
       {
         label: '3) كارت أوراق المنحة:',
         color: 'text-[#22C55E]',
-        text: 'سؤال يومي على وثيقة من الـ ٨ مستندات — اضغط Ready ✓ أول ما تجهز أو Not Yet.',
+        text: 'كل يوم سؤال على وثيقة من الـ ٨ — اضغط Ready ✓ أول ما تجهز أو Not Yet.',
       },
     ],
   },
   subjects: {
-    titleEn: 'How to Use · Subjects',
+    screenEn: 'Subjects',
+    titleEn: 'How to Use · Subjects & Counters',
     bullets: [
       {
-        label: '1) عداد الـ ٢٩٣ سؤال:',
+        label: '1) عداد النماذج + التكرار (2x و 3x+):',
         color: 'text-[#F5B700]',
-        text: 'يعرض لك لكل مادة: Total (الإجمالي) · Seen (اتسألت كام) · Correct (الصح) · Unseen Left (باقي كام لسه ما شفتوش).',
+        text: 'تحت كل مادة ٦ أرقام حقيقية: Total · Seen · Correct · Unseen Left · 2x (أسئلة اتكررت مرتين) · 3x+ (اتكررت ٣+ مرات للتأكد من الفهم مش الحفظ).',
       },
       {
         label: '2) خريطة الحالات الأربعة:',
         color: 'text-[#38BDF8]',
-        text: 'كل درس بيتنقل من Untouched ← Touched ← Solo Pass ← Delayed 48h (لما تنجح فيه تاني بعد يومين عشان نضمن ما تنساهوش).',
+        text: 'Untouched ← Touched ← Solo Pass ← Delayed 48h (لما تنجح تاني بعد يومين عشان نضمن عدم النسيان).',
       },
       {
         label: '3) Start Lesson →:',
@@ -135,63 +156,164 @@ const CONTEXT_HELP: Record<
       },
     ],
   },
-  myself: {
-    titleEn: 'How to Use · Myself (Inner Mirror)',
+  'myself:radar': {
+    screenEn: 'Myself → Profile Radar',
+    titleEn: 'How to Use · Profile Radar',
     bullets: [
       {
-        label: '1) Profile Radar & Discovery:',
+        label: '1) خريطة الرادار السداسية:',
         color: 'text-[#F5B700]',
-        text: 'خريطة ميولك السداسية (RIASEC) عشان تشوف قوتك الحقيقية من جوا بوضوح.',
+        text: 'تُظهر قوتك الحقيقية على ٦ محاور عملية بالنسب المئوية لتفهم نفسك من جوا بوضوح.',
       },
       {
-        label: '2) Possible Selves & WOOP Plan:',
+        label: '2) Profile Fits Me ✓:',
         color: 'text-[#38BDF8]',
-        text: 'اكتب النسخة اللي عايز توصلها وخطة «لو حصل كذا ← هعمل كذا» (+٦٠٪ التزام مثبت علمياً).',
+        text: 'اضغطها لو التحليل مطابق لشخصيتك، أو افتح Discovery لتعديل أي إجابة.',
       },
       {
-        label: '3) Confidence & Dad Card:',
+        label: '3) الخطوة الجاية:',
         color: 'text-[#22C55E]',
-        text: 'قيّم ثقتك من ٠ لـ ١٠ في كل مادة، واختار إزاي بابا يساعدك بدون أي ضغط.',
+        text: 'انتقل لـ Possible Selves و WOOP Plan لكتابة حلمك وعهدك اليومي بكلامك إنت.',
       },
     ],
   },
-  turkey: {
-    titleEn: 'How to Use · Turkey 2027 Camp',
+  'myself:rounds': {
+    screenEn: 'Myself → 4 Discovery Rounds',
+    titleEn: 'How to Use · Discovery Rounds',
     bullets: [
       {
-        label: '1) Fear Lab & Plan B:',
+        label: '1) اختار بصراحة ١٠٠٪:',
         color: 'text-[#F5B700]',
-        text: 'اضغط على أي خوف عندك عشان تشوف الحقيقة الموثقة من أدلة ٢٠٢٦–٢٠٢٧ + بدائل الأمان في مصر (STEM وWE وUWC).',
+        text: 'مفيش إجابة صح وغلط — كل ما كنت صريح في الجولات الـ ٤ كل ما الخطة اتظبطت على مقاسك.',
       },
       {
-        label: '2) 5-Pillar Rubric (/10) & 25 Q Bank:',
+        label: '2) Save Round:',
         color: 'text-[#38BDF8]',
-        text: 'مقياس جاهزيتك من ١٠ (الهدف ≥ ٨) + ٢٥ سؤال مقابلة بإطارات تفكير عشان تكتب أفكارك إنت بدون حفظ.',
+        text: 'بعد كل جولة اضغط Save Round عشان يتحدث الرادار والتقرير السلوكي فوراً.',
+      },
+    ],
+  },
+  'myself:selves': {
+    screenEn: 'Myself → Possible Selves',
+    titleEn: 'How to Use · Possible Selves',
+    bullets: [
+      {
+        label: '1) اكتب بكلامك إنت:',
+        color: 'text-[#F5B700]',
+        text: 'اكتب النسخة اللي عايز توصلها في ٢٠٢٨ والنسخة اللي بتخاف منها، وجملة واحدة تربط المذاكرة بحلمك.',
       },
       {
-        label: '3) 10-Week Plan:',
+        label: '2) Save My Inner Mirror:',
         color: 'text-[#22C55E]',
-        text: 'جدول ١٠ أسابيع بعد امتحانات يناير (١٥–٢٠ دقيقة يومياً فقط) لحد الجاهزية التامة ٢٠ مارس.',
+        text: 'جملتك بتظهرلك كل يوم في أعلى شاشة Today كتذكير شخصي بدون أي ضغط من حد.',
+      },
+    ],
+  },
+  'myself:woop': {
+    screenEn: 'Myself → WOOP If-Then Plan',
+    titleEn: 'How to Use · WOOP Plan',
+    bullets: [
+      {
+        label: '1) اختر قالب أو اكتب خطتك:',
+        color: 'text-[#F5B700]',
+        text: 'حدد الإشارة اليومية (IF) والعقبة المتوقعة (OBSTACLE) ورد فعلك التلقائي (THEN).',
+      },
+      {
+        label: '2) Activate My WOOP Plan:',
+        color: 'text-[#22C55E]',
+        text: 'الخطة دي مثبت علمياً إنها بترفع حل الأسئلة +٦٠٪ بدون أي زنّ أو أوامر!',
+      },
+    ],
+  },
+  'myself:confidence': {
+    screenEn: 'Myself → Confidence & Dad Card',
+    titleEn: 'How to Use · Confidence & Dad Card',
+    bullets: [
+      {
+        label: '1) مقياس الثقة (٠–١٠):',
+        color: 'text-[#F5B700]',
+        text: 'حرّك الشريط لكل مادة حسب إحساسك دلوقتي (بدون امتحان) واضغط Save Confidence Baseline.',
+      },
+      {
+        label: '2) كارت الشراكة مع بابا:',
+        color: 'text-[#38BDF8]',
+        text: 'اختر بوضوح إيه اللي بيساعدك من بابا وإيه اللي بيقفّلك عشان توصله في التقرير الموحّد.',
+      },
+    ],
+  },
+  'turkey:lab': {
+    screenEn: 'Turkey → Fear Lab & Plan B',
+    titleEn: 'How to Use · Fear Lab & Plan B',
+    bullets: [
+      {
+        label: '1) اضغط على أي خوف عندك:',
+        color: 'text-[#F5B700]',
+        text: 'هتظهرلك الحقيقة الموثقة من أدلة ٢٠٢٦–٢٠٢٧ وخطوة عملية صغيرة تحسم القلق.',
+      },
+      {
+        label: '2) مسار الأمان Plan B:',
+        color: 'text-[#22C55E]',
+        text: 'شوف بدائلك القوية في مصر (STEM وWE وUWC) عشان ما تخافش أبداً من فكرة الرفض.',
+      },
+    ],
+  },
+  'turkey:rubric': {
+    screenEn: 'Turkey → 5-Pillar Rubric (/10)',
+    titleEn: 'How to Use · Readiness Rubric',
+    bullets: [
+      {
+        label: '1) الهدف ≥ ٨ من ١٠:',
+        color: 'text-[#F5B700]',
+        text: 'المحور الأول بيتحسب أوتوماتيك من أوراقك الـ ٨، وقيّم الـ ٤ محاور الباقية مع بابا كل أسبوع.',
+      },
+    ],
+  },
+  'turkey:bank': {
+    screenEn: 'Turkey → 25 Interview Q Bank',
+    titleEn: 'How to Use · 25 Q Bank',
+    bullets: [
+      {
+        label: '1) ممنوع الحفظ النصي:',
+        color: 'text-[#F5B700]',
+        text: 'اقرأ الهدف وعلامة الخطر وإطار التفكير، واكتب نقطتين بس بأفكارك إنت واضغط Save Note.',
+      },
+    ],
+  },
+  'turkey:weeks': {
+    screenEn: 'Turkey → 10-Week Plan',
+    titleEn: 'How to Use · 10-Week Camp Plan',
+    bullets: [
+      {
+        label: '1) يبدأ ٢٥ يناير بعد الامتحانات:',
+        color: 'text-[#F5B700]',
+        text: '١٥–٢٠ دقيقة يومياً (الأحد–الخميس) لحد بوابة القرار ٢٠ فبراير والتقديم ٢٥ فبراير والجاهزية ٢٠ مارس.',
+      },
+    ],
+  },
+  'turkey:intel': {
+    screenEn: 'Turkey → 8 Intel Cards',
+    titleEn: 'How to Use · Istanbul Intel Cards',
+    bullets: [
+      {
+        label: '1) ٨ حقائق صريحة من الطرفين:',
+        color: 'text-[#F5B700]',
+        text: 'كل كارت بيعرض الميزة الحقيقية + التحدي بصراحة بدون تجميل عشان قرارك يكون ١٠٠٪ مبني على وعي.',
       },
     ],
   },
   dad: {
-    titleEn: 'How to Use · Dad Brief & Log',
+    screenEn: 'Dad Brief & Unified .txt Log',
+    titleEn: 'How to Use · Dad Brief (.txt)',
     bullets: [
       {
-        label: '1) مزامنة فورية + تقرير ٩ مساءً:',
+        label: '1) ملف واحد موحّد (.txt):',
         color: 'text-[#F5B700]',
-        text: 'كل إنجاز بيتبعت تلقائياً لبابا على تليجرام بكود فريد (SA-YYMMDD-R##) مع نسخة تأكيد يومية ٩ مساءً.',
+        text: 'بيجمع ملخص اليوم + مرآة الذات + جاهزية تركيا + تغطية الأسئلة والتكرار + السجل السلوكي + سجل المساعدة والشكاوى.',
       },
       {
-        label: '2) التقرير السلوكي التفصيلي:',
-        color: 'text-[#38BDF8]',
-        text: 'يجمع مرآة الذات + جاهزية تركيا + تغطية النماذج + السجل السلوكي للتفاعلات عشان نفهم ميولك أعمق في كل دورة.',
-      },
-      {
-        label: '3) View All 8 Docs:',
+        label: '2) Send .txt to Telegram / Download .txt:',
         color: 'text-[#22C55E]',
-        text: 'قائمة أوراق المنحة الثمانية كاملة عشان تتابعوا تجهيزها مع بعض.',
+        text: 'كل الأزرار تحت بتشتغل على نفس الملف الموحّد — وكمان بيتبعت تلقائياً عند الإنجاز والساعة ٩ مساءً.',
       },
     ],
   },
@@ -206,10 +328,15 @@ export default function App() {
   const [recentDrop, setRecentDrop] = useState<DropEvent | null>(null);
   const [recentFeedbackSaved, setRecentFeedbackSaved] = useState(false);
   const [tab, setTab] = useState<Tab>('today');
+  const [mirrorView, setMirrorView] = useState<MirrorView>(() =>
+    state.tier2.discovery.completedRounds.length >= 4 ? 'radar' : 'rounds',
+  );
+  const [turkeyView, setTurkeyView] = useState<CampView>('lab');
   const [activeRound, setActiveRound] = useState<1 | 2 | 3 | 4>(1);
   const [swapped, setSwapped] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [helpCenterOpen, setHelpCenterOpen] = useState(false);
   const [allDocsOpen, setAllDocsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
@@ -392,8 +519,52 @@ export default function App() {
       seen: vals.reduce((a, b) => a + b.seen, 0),
       correct: vals.reduce((a, b) => a + b.correct, 0),
       unseenLeft: vals.reduce((a, b) => a + b.unseenLeft, 0),
+      repeated2x: vals.reduce((a, b) => a + b.repeated2x, 0),
+      repeated3xPlus: vals.reduce((a, b) => a + b.repeated3xPlus, 0),
     };
   }, [coverage]);
+
+  const activeScreenKey: ScreenKey =
+    tab === 'myself'
+      ? (`myself:${mirrorView}` as ScreenKey)
+      : tab === 'turkey'
+        ? (`turkey:${turkeyView}` as ScreenKey)
+        : tab;
+
+  const handleAppendHelpEntry = (entry: Omit<HelpLogEntry, 'ts' | 'day' | 'time'>) => {
+    setState((prev) => {
+      const full: HelpLogEntry = {
+        ...entry,
+        ts: new Date().toISOString(),
+        day: todayCairo(),
+        time: timeNowCairo(),
+      };
+      const logged = appendBehavioralEvent(
+        prev,
+        'HELP_CHAT',
+        `[${entry.category.toUpperCase()}@${entry.screen}] ${entry.userText.slice(0, 60)}`,
+      );
+      const shouldSyncNow = entry.category === 'bug' || entry.category === 'suggestion';
+      const nextRev = shouldSyncNow ? prev.sync.rev + 1 : prev.sync.rev;
+      const next: HubState = {
+        ...logged,
+        helpLog: [...logged.helpLog, full].slice(-80),
+        sync: shouldSyncNow
+          ? {
+              ...logged.sync,
+              rev: nextRev,
+              lastMsgCode: makeMsgCode(todayCairo(), nextRev),
+              lastSyncStatus: 'pending',
+            }
+          : logged.sync,
+      };
+      saveHubState(next);
+      if (shouldSyncNow) {
+        dispatchAutoSync(next, `HELP-${entry.category.toUpperCase()}`, true);
+      }
+      return next;
+    });
+  };
 
   const isPostExam = today >= POST_EXAM_UNLOCK_DAY;
   const closestExamDays = Math.max(
@@ -1044,47 +1215,69 @@ export default function App() {
     );
   }
 
-  const activeHelp = CONTEXT_HELP[tab];
+  const activeHelp = CONTEXT_HELP[activeScreenKey];
 
   // ==================== MAIN 5-TAB ADAPTIVE HUB ====================
   return (
     <div className="min-h-screen bg-[#0B0F14] text-slate-100 tactical-grid flex flex-col">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-[#0B0F14]/95 backdrop-blur border-b border-[#24303F] px-4 py-3">
-        <div className="max-w-[430px] mx-auto flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Crosshair className="w-4 h-4 text-[#F5B700]" />
-            <span className="font-mono-tabular text-xs font-bold tracking-wider text-white">
+      {/* Top Bar: Brand + Days + How to Use? + Help Center */}
+      <header className="sticky top-0 z-30 bg-[#0B0F14]/95 backdrop-blur border-b border-[#24303F] px-3 py-2.5">
+        <div className="max-w-[430px] mx-auto flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Crosshair className="w-4 h-4 text-[#F5B700] shrink-0" />
+            <span className="font-mono-tabular text-[11px] font-bold tracking-wider text-white truncate">
               SUPER ASER
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[#131A22] border border-[#24303F] text-amber-300">
-              {closestExamDays} days to exams
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[10px] font-bold px-2 py-1 rounded-lg bg-[#131A22] border border-[#24303F] text-amber-300 font-mono-tabular">
+              {closestExamDays}d
             </span>
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
-              className="min-h-[36px] px-2.5 rounded-lg bg-[#131A22] border border-[#24303F] text-sky-300 text-xs font-semibold flex items-center gap-1"
+              className="min-h-[34px] px-2 rounded-lg bg-[#131A22] border border-[#24303F] text-sky-300 text-[11px] font-semibold flex items-center gap-1"
             >
               <HelpCircle className="w-3.5 h-3.5" />
               <span>How to Use?</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setHelpCenterOpen(true)}
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#F5B700] text-[#0B0F14] text-[11px] font-extrabold flex items-center gap-1"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Help</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Context-Aware How to Use? Modal (Adapts to all 5 tabs!) */}
+      {/* Full Help Center Modal (Live Text + Voice Chat + FAQ + Help Log) */}
+      <HelpCenterModal
+        open={helpCenterOpen}
+        onClose={() => setHelpCenterOpen(false)}
+        screenLabel={activeHelp.screenEn}
+        helpLog={state.helpLog}
+        onAppendHelpEntry={handleAppendHelpEntry}
+      />
+
+      {/* Context-Aware How to Use? Modal (Adapts to ALL 13 sub-screens!) */}
       {helpOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-[400px] rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-white">{activeHelp.titleEn}</h2>
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1">
+                <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300">
+                  Current Screen: {activeHelp.screenEn}
+                </span>
+                <h2 className="text-base font-bold text-white">{activeHelp.titleEn}</h2>
+              </div>
               <button
                 type="button"
                 onClick={() => setHelpOpen(false)}
-                className="min-h-[40px] min-w-[40px] rounded-lg bg-[#0B0F14] border border-[#24303F] flex items-center justify-center text-slate-300"
+                className="min-h-[40px] min-w-[40px] rounded-lg bg-[#0B0F14] border border-[#24303F] flex items-center justify-center text-slate-300 shrink-0"
                 aria-label="Close"
               >
                 <X className="w-4 h-4" />
@@ -1097,13 +1290,25 @@ export default function App() {
                 </p>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => setHelpOpen(false)}
-              className="w-full min-h-[46px] rounded-xl bg-[#F5B700] text-[#0B0F14] font-bold text-sm"
-            >
-              Got It
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setHelpOpen(false);
+                  setHelpCenterOpen(true);
+                }}
+                className="min-h-[44px] rounded-xl bg-[#0B0F14] border border-sky-500/50 text-sky-300 font-bold text-xs"
+              >
+                Open Live Help Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(false)}
+                className="min-h-[44px] rounded-xl bg-[#F5B700] text-[#0B0F14] font-bold text-sm"
+              >
+                Got It
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1498,7 +1703,7 @@ export default function App() {
                     {totalCoverageStats.seen} / {totalCoverageStats.total}
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5 text-center">
+                <div className="grid grid-cols-3 gap-1.5 text-center">
                   <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] py-2 px-1">
                     <div className="text-[10px] text-slate-400">Total</div>
                     <div className="text-sm font-extrabold text-white font-mono-tabular">
@@ -1521,6 +1726,18 @@ export default function App() {
                     <div className="text-[10px] text-amber-400">Unseen Left</div>
                     <div className="text-sm font-extrabold text-amber-300 font-mono-tabular">
                       {totalCoverageStats.unseenLeft}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0B0F14] border border-purple-500/35 py-2 px-1">
+                    <div className="text-[10px] text-purple-300">Repeated 2x</div>
+                    <div className="text-sm font-extrabold text-purple-200 font-mono-tabular">
+                      {totalCoverageStats.repeated2x}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0B0F14] border border-fuchsia-500/35 py-2 px-1">
+                    <div className="text-[10px] text-fuchsia-300">Repeated 3x+</div>
+                    <div className="text-sm font-extrabold text-fuchsia-200 font-mono-tabular">
+                      {totalCoverageStats.repeated3xPlus}
                     </div>
                   </div>
                 </div>
@@ -1567,8 +1784,8 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* Exact Question Coverage Counters */}
-                    <div className="grid grid-cols-4 gap-1.5 text-center">
+                    {/* Exact Question Coverage + Repetition Counters (2x / 3x+) */}
+                    <div className="grid grid-cols-3 gap-1.5 text-center">
                       <div className="rounded-lg bg-[#0B0F14] border border-[#24303F] py-1.5">
                         <div className="text-[10px] text-slate-400">Total</div>
                         <div className="text-xs font-extrabold text-white font-mono-tabular">
@@ -1591,6 +1808,18 @@ export default function App() {
                         <div className="text-[10px] text-amber-400">Unseen Left</div>
                         <div className="text-xs font-extrabold text-amber-300 font-mono-tabular">
                           {cov.unseenLeft}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[#0B0F14] border border-purple-500/35 py-1.5">
+                        <div className="text-[10px] text-purple-300">2x Repeat</div>
+                        <div className="text-xs font-extrabold text-purple-200 font-mono-tabular">
+                          {cov.repeated2x}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[#0B0F14] border border-fuchsia-500/35 py-1.5">
+                        <div className="text-[10px] text-fuchsia-300">3x+ Repeat</div>
+                        <div className="text-xs font-extrabold text-fuchsia-200 font-mono-tabular">
+                          {cov.repeated3xPlus}
                         </div>
                       </div>
                     </div>
@@ -1630,6 +1859,8 @@ export default function App() {
             <InnerMirrorTab
               state={state}
               analysis={analysis}
+              view={mirrorView}
+              setView={setMirrorView}
               activeRound={activeRound}
               setActiveRound={setActiveRound}
               onToggleOption={toggleDiscoveryOption}
@@ -1660,6 +1891,8 @@ export default function App() {
             <TurkeyCampTab
               state={state}
               isPostExam={isPostExam}
+              view={turkeyView}
+              setView={setTurkeyView}
               onSetBranch={(branch) => {
                 updateState((s) => {
                   const logged = appendBehavioralEvent(s, 'TURKEY_PILLAR_SET', `Branch -> ${branch}`);
