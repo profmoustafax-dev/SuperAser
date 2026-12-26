@@ -226,7 +226,7 @@ export default function App() {
   const dispatchAutoSync = (
     targetState: HubState,
     trigger: string,
-    includeCycleAnalysis = false,
+    includeCycleAnalysis = true,
   ) => {
     void autoSyncSnapshot(targetState, trigger, {
       sendInstant: true,
@@ -510,7 +510,7 @@ export default function App() {
         },
       };
       saveHubState(next);
-      dispatchAutoSync(next, 'DOC-READY', false);
+      dispatchAutoSync(next, 'DOC-READY', true);
       return next;
     });
     flash('Document marked Ready ✓');
@@ -655,7 +655,7 @@ export default function App() {
         },
       };
       saveHubState(next);
-      dispatchAutoSync(next, `DISCOVER-R${round}`, nextCompleted.length >= 4);
+      dispatchAutoSync(next, `DISCOVER-R${round}`, true);
       return next;
     });
 
@@ -1745,15 +1745,21 @@ export default function App() {
                 )}
               </div>
 
-              {/* Daily 5-Line Father Brief */}
-              <div className="rounded-2xl bg-[#131A22] border border-[#24303F] p-4 space-y-3">
+              {/* ONE Unified Master Report (.txt) Card — All Actions Apply to This Single File */}
+              <div className="rounded-2xl bg-[#131A22] border border-[#F5B700]/45 p-4 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-white">ملخص اليوم لبابا (مزامنة تلقائية + يدوية)</h2>
-                  <span className="font-mono-tabular text-[11px] text-slate-400">{today}</span>
+                  <div className="flex items-center gap-1.5 text-[#F5B700]">
+                    <Activity className="w-4 h-4 shrink-0" />
+                    <h2 className="text-sm font-bold">التقرير الموحّد الشامل (.txt)</h2>
+                  </div>
+                  <span className="font-mono-tabular text-[11px] text-slate-400" dir="ltr">
+                    {state.behavioralLog.length} events · {today}
+                  </span>
                 </div>
 
+                {/* Live Auto-Sync + Unique Message Code Status */}
                 <div className="rounded-xl bg-[#0B0F14] border border-sky-500/30 px-3 py-2 text-[11px] text-slate-300 flex items-center justify-between gap-2">
-                  <span>إرسال فوري + تأكيد يومي ٩ مساءً</span>
+                  <span>إرسال فوري كملف .txt + تأكيد ٩ مساءً</span>
                   <span className="font-mono-tabular text-[10px] font-bold text-sky-300 shrink-0" dir="ltr">
                     {state.sync.lastMsgCode
                       ? `${state.sync.lastMsgCode} · ${state.sync.lastSyncStatus === 'synced' ? 'Synced ✓' : 'Pending'}`
@@ -1761,8 +1767,9 @@ export default function App() {
                   </span>
                 </div>
 
+                {/* Aser's Optional Request for Dad Tonight (included at top of the unified .txt) */}
                 <div className="space-y-1.5">
-                  <div className="text-xs text-slate-400">اختر طلبك من بابا الليلة:</div>
+                  <div className="text-xs text-slate-400">طلب آسر من بابا الليلة (يظهر في أول الملف):</div>
                   <div className="grid grid-cols-1 gap-1.5">
                     {ASER_REQUEST_CHIPS.map((chip) => (
                       <button
@@ -1771,7 +1778,7 @@ export default function App() {
                         onClick={() =>
                           updateState((s) => ({ ...s, briefRequest: chip.id as AserRequestId }))
                         }
-                        className={`min-h-[40px] px-3 py-2 rounded-xl border text-right text-xs font-semibold flex items-center justify-between ${
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-right text-xs font-semibold flex items-center justify-between ${
                           state.briefRequest === chip.id
                             ? 'bg-[#38BDF8]/15 border-[#38BDF8] text-white'
                             : 'bg-[#0B0F14] border-[#24303F] text-slate-300'
@@ -1786,124 +1793,91 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 text-xs text-slate-200 space-y-1.5 leading-relaxed">
-                  {brief.lines.map((line, i) => (
-                    <div key={i}>{line}</div>
-                  ))}
-                </div>
-
-                <div className="space-y-2" dir="ltr">
-                  <button
-                    type="button"
-                    disabled={sendingKind !== null}
-                    onClick={() => handleTelegramSend('daily_brief', brief.plainText)}
-                    className="w-full min-h-[46px] rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-2"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>{sendingKind === 'daily_brief' ? 'Sending...' : 'Send via Telegram'}</span>
-                  </button>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const text = brief.plainText;
-                        if (navigator.share) {
-                          try {
-                            await navigator.share({ title: 'Super Aser Summary', text });
-                            flash('Summary shared!');
-                            return;
-                          } catch {
-                            /* cancelled */
-                          }
-                        }
-                        window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
-                      }}
-                      className="min-h-[42px] rounded-xl bg-[#22C55E] text-[#0B0F14] font-bold text-xs flex items-center justify-center gap-1.5"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Send via WhatsApp</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(brief.plainText);
-                          flash('Copied!');
-                        } catch {
-                          flash('Copy manually');
-                        }
-                      }}
-                      className="min-h-[42px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Summary</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Full 10-Section Behavioral Log & Cycle Analysis Dossier */}
-              <div className="rounded-2xl bg-[#131A22] border border-amber-500/40 p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[#F5B700]">
-                    <Activity className="w-4 h-4" />
-                    <h2 className="text-sm font-bold">التقرير السلوكي التفصيلي (Log + تحليل)</h2>
-                  </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-400" dir="ltr">
-                    {state.behavioralLog.length} events
-                  </span>
-                </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  يتبعت على تليجرام كـ <strong>ملف `.txt` جاهز</strong> (مع ملخص ٥ سطور تحت الملف)
-                  ويحتوي على مرآة الذات + جاهزية تركيا `/10` + تغطية الـ ٢٩٣ سؤال + **السجل السلوكي الكامل**
-                  + بيانات JSON منظمة عشان تبعته مباشرة للتحليل!
-                </p>
+                {/* Unified Report Live Preview */}
                 <div className="rounded-xl bg-[#0B0F14] border border-[#24303F] p-3 text-[11px] text-slate-200 whitespace-pre-line leading-relaxed max-h-56 overflow-y-auto">
                   {fullAnalysisText}
                 </div>
+
+                {/* Single Unified Action Set for the ONE .txt Report */}
                 <div className="space-y-2" dir="ltr">
                   <button
                     type="button"
                     disabled={sendingKind !== null}
                     onClick={() => handleTelegramSend('cycle_analysis', fullAnalysisText)}
-                    className="w-full min-h-[46px] rounded-xl bg-[#F5B700] text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full min-h-[48px] rounded-xl bg-[#F5B700] hover:bg-amber-400 disabled:opacity-60 text-[#0B0F14] font-extrabold text-xs flex items-center justify-center gap-2"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    <Send className="w-4 h-4" />
                     <span>
-                      {sendingKind === 'cycle_analysis'
-                        ? 'Sending .txt...'
-                        : 'Send .txt Log to Telegram'}
+                      {sendingKind !== null ? 'Sending .txt...' : 'Send .txt to Telegram'}
                     </span>
                   </button>
-                  <div className="grid grid-cols-2 gap-2">
+
+                  <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
                         const code =
                           state.sync.lastMsgCode || makeMsgCode(today, Math.max(1, state.sync.rev));
-                        downloadTextFile(`SuperAser_Log_${code}.txt`, fullAnalysisText);
-                        flash(`Downloaded SuperAser_Log_${code}.txt ✓`);
+                        downloadTextFile(`SuperAser_Report_${code}.txt`, fullAnalysisText);
+                        flash(`Downloaded SuperAser_Report_${code}.txt ✓`);
                       }}
-                      className="min-h-[42px] rounded-xl bg-sky-500/20 border border-sky-500/50 text-sky-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                      className="min-h-[44px] px-2 rounded-xl bg-sky-500/20 border border-sky-500/50 text-sky-200 font-bold text-[11px] flex items-center justify-center gap-1"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-3.5 h-3.5 shrink-0" />
                       <span>Download .txt</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const code =
+                          state.sync.lastMsgCode || makeMsgCode(today, Math.max(1, state.sync.rev));
+                        const file = new File(
+                          ['\uFEFF' + fullAnalysisText],
+                          `SuperAser_Report_${code}.txt`,
+                          { type: 'text/plain;charset=utf-8' },
+                        );
+                        const nav = navigator as Navigator & {
+                          canShare?: (d: { files?: File[] }) => boolean;
+                        };
+                        if (nav.share && nav.canShare?.({ files: [file] })) {
+                          try {
+                            await nav.share({
+                              title: `SuperAser Report ${code}`,
+                              text: brief.plainText,
+                              files: [file],
+                            });
+                            flash('Shared .txt file ✓');
+                            return;
+                          } catch {
+                            /* cancelled */
+                          }
+                        }
+                        window.open(
+                          `https://wa.me/?text=${encodeURIComponent(fullAnalysisText.slice(0, 3800))}`,
+                          '_blank',
+                        );
+                      }}
+                      className="min-h-[44px] px-2 rounded-xl bg-[#22C55E] text-[#0B0F14] font-bold text-[11px] flex items-center justify-center gap-1"
+                    >
+                      <Send className="w-3.5 h-3.5 shrink-0" />
+                      <span>WhatsApp</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={async () => {
                         try {
                           await navigator.clipboard.writeText(fullAnalysisText);
-                          flash('Full Behavioral Log copied!');
+                          flash('Full Report copied ✓');
                         } catch {
                           flash('Copy failed');
                         }
                       }}
-                      className="min-h-[42px] rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                      className="min-h-[44px] px-2 rounded-xl bg-[#0B0F14] border border-[#24303F] text-slate-200 font-bold text-[11px] flex items-center justify-center gap-1"
                     >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Log</span>
+                      <Copy className="w-3.5 h-3.5 shrink-0" />
+                      <span>Copy</span>
                     </button>
                   </div>
                 </div>

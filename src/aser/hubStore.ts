@@ -885,10 +885,14 @@ export function buildFullCycleAnalysisReport(
     .reverse()
     .map((e) => `  [${e.day} ${e.time}] ${e.type}: ${e.detail}`);
 
+  const brief = buildFatherBrief(state, today, coverage);
   const mirror = state.innerMirror;
   const sections = [
-    `🧭 SUPER ASER — التقرير السلوكي والتحليلي الشامل (${today})`,
+    `🧭 SUPER ASER — التقرير الموحّد الشامل (${today})`,
     `━━━━━━━━━━━━━━━━━━`,
+    `📌 ٠) ملخص اليوم السريع (٥ سطور):`,
+    ...brief.lines.map((l) => `  ${l}`),
+    ``,
     `📌 ١) خريطة ميول آسر الكاملة (٦ محاور · الجولات ${analysis.completedRoundsCount}/4):`,
     ...allInclLines,
     ``,
