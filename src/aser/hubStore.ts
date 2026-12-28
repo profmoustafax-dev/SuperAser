@@ -291,12 +291,12 @@ export const ISTANBUL_INTEL_CARDS: IstanbulCard[] = [
 const FATHER_CUES: Record<'rest' | 'light' | 'solid', Array<{ doAr: string; stopAr: string }>> = {
   rest: [
     {
-      doAr: 'يوم راحة مخطط له — افتح كلام عادي عن يومه أو لعبه بدون ذكر امتحانات.',
-      stopAr: 'ممنوع سؤال «ذاكرت ولا لأ؟» أو النظرات القلقة النهارده.',
+      doAr: 'المعسكر المغلق شغّال — فكّره بهدوء يفتح جولة دقيقتين بس دلوقتي (2-Min Quick Start) لكسر الكسل بدون توتر.',
+      stopAr: 'ممنوع اللوم أو التهديد أو المقارنة — جملة هادية واحدة تكفي عشان يبدأ بنفسه.',
     },
     {
-      doAr: 'حافظ على نومه (8 ساعات) ووجبة هادية، واطمئن إن بكرة بداية جديدة.',
-      stopAr: 'ممنوع التذكير بمجهود التطبيقات أو المقارنة بأي حد.',
+      doAr: 'اسأله بهدوء: «تحب نبدأ بأي مادة النهارده من الـ ٨ جولات؟» وخليه هو يختار أول جولة.',
+      stopAr: 'ممنوع التذكير بمجهود التطبيقات أو المحاضرات الطويلة.',
     },
   ],
   light: [
@@ -846,12 +846,30 @@ export function buildFatherBrief(
   plainText: string;
 } {
   const todayEvents = state.events.filter((e) => e.day === today);
+  const todayLogs = state.behavioralLog.filter((e) => e.day === today);
   const verifiedBlocks = todayEvents.reduce(
     (acc, e) => acc + (e.blocksCompleted > 0 ? e.blocksCompleted : e.attempts >= 3 ? 1 : 0),
     0,
   );
   const todayPdfExams = (state.pdfExams ?? []).filter((e) => e.day === today);
-  const subjects = Array.from(new Set(todayEvents.filter((e) => e.attempts > 0).map((e) => e.subjectId)));
+
+  // Combine ALL real sources of subjects touched today (completed drops, launched lessons, PDF exams, behavioral log)
+  const touchedSubjectSet = new Set<SubjectId>();
+  for (const e of todayEvents) {
+    if (e.attempts > 0 || e.blocksCompleted > 0 || e.durationSec > 10) touchedSubjectSet.add(e.subjectId);
+  }
+  for (const ex of todayPdfExams) {
+    touchedSubjectSet.add(ex.subjectId);
+  }
+  for (const log of todayLogs) {
+    if (log.subjectId) touchedSubjectSet.add(log.subjectId);
+  }
+  // If localStorage coverage already has seen questions while todayEvents is empty, surface which subjects have progress
+  const subjectsWithCoverage = (['arabic', 'social', 'english', 'math', 'science'] as SubjectId[]).filter(
+    (s) => coverage[s].seen > 0,
+  );
+  const subjects = Array.from(touchedSubjectSet);
+  const launchedTodayCount = todayLogs.filter((l) => l.type === 'MISSION_LAUNCH').length;
 
   const totalQuestions = Object.values(coverage).reduce((acc, c) => acc + c.total, 0);
   const totalSeen = Object.values(coverage).reduce((acc, c) => acc + c.seen, 0);
@@ -861,7 +879,7 @@ export function buildFatherBrief(
   const rhythm: 'rest' | 'light' | 'solid' =
     verifiedBlocks >= 6 || (verifiedBlocks >= 4 && todayPdfExams.length >= 1)
       ? 'solid'
-      : verifiedBlocks >= 1 || todayPdfExams.length >= 1
+      : verifiedBlocks >= 1 || todayPdfExams.length >= 1 || launchedTodayCount > 0
         ? 'light'
         : 'rest';
 
@@ -870,12 +888,18 @@ export function buildFatherBrief(
       ? `معسكر مكتمل 🏆 (${verifiedBlocks}/8 جولة + ${todayPdfExams.length}/2 امتحان PDF)`
       : verifiedBlocks > 0 || todayPdfExams.length > 0
         ? `قيد التنفيذ (${verifiedBlocks}/8 جولة + ${todayPdfExams.length}/2 امتحان PDF)`
-        : 'لم يبدأ جولات المعسكر بعد (0/8 جولة + 0/2 امتحان)';
+        : launchedTodayCount > 0
+          ? `بدأ ${launchedTodayCount} جولة ولم يُسلّمها بعد (0/8 مكتملة + 0/2 امتحان)`
+          : todayLogs.length > 0
+            ? `فتح التطبيق (${todayLogs.length} تفاعل) ولم يبدأ جولة مكتملة بعد (0/8)`
+            : 'لم يبدأ جولات المعسكر بعد (0/8 جولة + 0/2 امتحان)';
 
   const subjectLine =
     subjects.length > 0
       ? subjects.map((s) => SUBJECT_META[s].nameAr).join(' · ')
-      : 'مفيش مواد اتفتحت النهارده';
+      : subjectsWithCoverage.length > 0
+        ? `مواد لها أسئلة محلولة بالرصيد: ${subjectsWithCoverage.map((s) => SUBJECT_META[s].nameAr).join(' · ')}`
+        : 'لم تُفتح مادة اليوم بعد';
 
   const reqObj = ASER_REQUEST_CHIPS.find((c) => c.id === state.briefRequest) ?? ASER_REQUEST_CHIPS[0];
   const dayNum = Number(today.slice(-2)) || 1;
@@ -1181,7 +1205,7 @@ export async function sendReportToBackend(
 export async function autoSyncSnapshot(
   state: HubState,
   trigger: string,
-  options?: { sendInstant?: boolean; includeCycleAnalysis?: boolean },
+  options?: { sendInstant?: boolean; includeCycleAnalysis?: boolean; keepalive?: boolean },
 ): Promise<{ ok: boolean; msgCode: string; instantSent: boolean; cloudSaved: boolean; reason?: string }> {
   const today = todayCairo();
   const rev = Math.max(1, state.sync.rev);
@@ -1191,33 +1215,63 @@ export async function autoSyncSnapshot(
   const brief = buildFatherBrief(state, today, coverage);
   const cycleAnalysisText = buildFullCycleAnalysisReport(state, analysis, coverage, today);
 
+  const todayEvents = state.events.filter((e) => e.day === today);
+  const todayRoundsDone = todayEvents.reduce(
+    (acc, e) => acc + (e.blocksCompleted > 0 ? e.blocksCompleted : e.attempts >= 3 ? 1 : 0),
+    0,
+  );
+  const todayExamsDone = (state.pdfExams ?? []).filter((e) => e.day === today).length;
+  const behavioralEventsToday = state.behavioralLog.filter((e) => e.day === today).length;
+
   const vals = Object.values(coverage);
   const meta = {
     totalSeen: vals.reduce((a, b) => a + b.seen, 0),
     totalQuestions: vals.reduce((a, b) => a + b.total, 0),
     totalCorrect: vals.reduce((a, b) => a + b.correct, 0),
+    todayRoundsDone,
+    todayRoundsTarget: 8,
+    todayExamsDone,
+    todayExamsTarget: 2,
+    behavioralEventsToday,
     docsReady: state.docsState.readyIds.length,
     docsTotal: TDV_DOCUMENTS.length,
     discoveryRounds: state.tier2.discovery.completedRounds.length,
   };
 
+  const payloadStr = JSON.stringify({
+    msgCode,
+    rev,
+    day: today,
+    trigger,
+    dailyBriefText: brief.plainText,
+    cycleAnalysisText,
+    sendInstant: options?.sendInstant ?? true,
+    includeCycleAnalysis: options?.includeCycleAnalysis ?? true,
+    meta,
+  });
+
+  // When navigating away (launchMission / pagehide), keepalive ensures the browser finishes the POST
+  if (options?.keepalive) {
+    try {
+      const res = await fetch(`${BACKEND_BASE_URL}/api/aser-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payloadStr,
+        keepalive: true,
+      });
+      return { ok: res.ok, msgCode, instantSent: Boolean(options?.sendInstant && res.ok), cloudSaved: res.ok };
+    } catch {
+      return { ok: false, msgCode, instantSent: false, cloudSaved: false, reason: 'NETWORK_ERROR' };
+    }
+  }
+
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 10000);
+  const timer = window.setTimeout(() => controller.abort(), 12000);
   try {
     const res = await fetch(`${BACKEND_BASE_URL}/api/aser-sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        msgCode,
-        rev,
-        day: today,
-        trigger,
-        dailyBriefText: brief.plainText,
-        cycleAnalysisText,
-        sendInstant: options?.sendInstant ?? true,
-        includeCycleAnalysis: options?.includeCycleAnalysis ?? false,
-        meta,
-      }),
+      body: payloadStr,
       signal: controller.signal,
     });
     const data = await res.json().catch(() => ({}));

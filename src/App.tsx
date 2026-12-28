@@ -366,10 +366,13 @@ export default function App() {
     targetState: HubState,
     trigger: string,
     includeCycleAnalysis = true,
+    sendInstant = true,
+    keepalive = false,
   ) => {
     void autoSyncSnapshot(targetState, trigger, {
-      sendInstant: true,
+      sendInstant,
       includeCycleAnalysis,
+      keepalive,
     }).then((res) => {
       if (res.ok) {
         setState((cur) => {
@@ -389,13 +392,18 @@ export default function App() {
     });
   };
 
-  // Log session open once per mount + sync outbox & offline retries
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  // Log session open once per mount + silent cloud backup + sync outbox & offline retries
   useEffect(() => {
     if (!sessionLoggedRef.current) {
       sessionLoggedRef.current = true;
       setState((prev) => {
         const logged = appendBehavioralEvent(prev, 'SESSION_OPEN', 'Opened Super Aser Hub');
         saveHubState(logged);
+        // Silent cloud backup to Upstash Redis (sendInstant=false) so 9PM cron ALWAYS has today's live .txt log!
+        dispatchAutoSync(logged, 'SESSION-OPEN', true, false, false);
         return logged;
       });
     }
@@ -439,23 +447,35 @@ export default function App() {
           setRecentDrop(latest);
           setRecentFeedbackSaved(false);
           setTab('today');
-          dispatchAutoSync(withRev, 'MISSION', true);
+          dispatchAutoSync(withRev, 'MISSION', true, true, false);
           return withRev;
         }
         if (next.sync.rev > next.sync.lastSyncedRev) {
-          dispatchAutoSync(next, 'RETRY', false);
+          dispatchAutoSync(next, 'RETRY', true, true, false);
         }
         return next;
       });
     };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        // Keepalive silent cloud sync whenever Aser switches app or locks phone
+        dispatchAutoSync(stateRef.current, 'BACKGROUND-SYNC', true, false, true);
+      } else {
+        sync();
+      }
+    };
+
     sync();
     window.addEventListener('focus', sync);
     window.addEventListener('online', sync);
     window.addEventListener('hashchange', sync);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('focus', sync);
       window.removeEventListener('online', sync);
       window.removeEventListener('hashchange', sync);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -672,14 +692,18 @@ export default function App() {
   }, [state.tier2.discovery.completedRounds]);
 
   const launchMission = (subject: SubjectId, archetypeId: string, blockMin: 2 | 12 = 12) => {
-    updateState((s) =>
-      appendBehavioralEvent(
-        s,
+    setState((prev) => {
+      const logged = appendBehavioralEvent(
+        prev,
         'MISSION_LAUNCH',
         `${subject}:${archetypeId} (${blockMin}m)`,
         subject,
-      ),
-    );
+      );
+      saveHubState(logged);
+      // Keepalive silent cloud backup BEFORE navigating away so Upstash Redis records the launch!
+      dispatchAutoSync(logged, `LAUNCH-${subject.toUpperCase()}`, true, false, true);
+      return logged;
+    });
     const dropId = `${subject.slice(0, 2)}_${Date.now().toString(36)}`;
     const url = buildDropUrl(subject, {
       dropId,
@@ -980,7 +1004,16 @@ export default function App() {
       text,
       {
         day: today,
+        rev: nextRev,
+        totalSeen: totalCoverageStats.seen,
+        totalQuestions: totalCoverageStats.total,
+        totalCorrect: totalCoverageStats.correct,
+        todayRoundsDone: bootcamp.todayRoundsDone,
+        todayRoundsTarget: bootcamp.todayRoundsTarget,
+        todayExamsDone: bootcamp.todayExamsDone,
+        todayExamsTarget: bootcamp.todayExamsTarget,
         docsReady: state.docsState.readyIds.length,
+        docsTotal: TDV_DOCUMENTS.length,
         discoveryRounds: state.tier2.discovery.completedRounds.length,
       },
       manualCode,
